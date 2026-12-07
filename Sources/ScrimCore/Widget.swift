@@ -1,6 +1,6 @@
 import Foundation
 
-public enum WidgetKind: String, CaseIterable, Codable { case weather, clock, calendar, upcoming, worldclock, calculator, notionTasks = "notion-tasks" }
+public enum WidgetKind: String, CaseIterable, Codable { case weather, clock, calendar, upcoming, worldclock, calculator, notionTasks = "notion-tasks", aiUsage = "ai-usage" }
 public enum ClockStyle: String, CaseIterable { case analog, digital }
 public struct WidgetSpec: Equatable {
     public let kind: WidgetKind
@@ -50,7 +50,8 @@ public struct WidgetSpec: Equatable {
     }
     public var title: String {
         switch kind {
-        case .calculator: return "電卓"; case .worldclock: return "世界時計・勤務時間"; case .weather: return "東京の天気"; case .clock: return "時計"
+        case .calculator: return "電卓"; case .aiUsage: return "AI利用状況"
+        case .worldclock: return "世界時計・勤務時間"; case .weather: return "東京の天気"; case .clock: return "時計"
         case .calendar: return "月間カレンダー"; case .upcoming: return "次の予定"; case .notionTasks: return "Notionタスク"
         }
     }

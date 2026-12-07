@@ -40,3 +40,9 @@ rtk pip list            rtk pnpm install        rtk npm run <script>
 - For debugging, use raw command without rtk prefix
 - `rtk proxy <cmd>` runs command without filtering but tracks usage
 <!-- /headroom:rtk-instructions -->
+
+## ローカルビルドの配置
+
+アプリ本体を変更した作業では、ユーザーから別の指定がない限り、変更の検証に加えて `scripts/build-scrim.sh` で署名済みの `Scrim.app` を作り、`/Applications/Scrim.app` に配置するところまでを完了条件とする。文書だけの変更や検証専用ビルドは配置しない。
+
+配置前に新しいバンドルの署名を検証し、既存版があれば復元できる場所に退避する。インストール先でも署名を確認する。利用できる署名証明書がないなど、正規のビルドや配置ができない場合は、既存版を残して理由を報告する。既存のmacOS権限を壊す可能性があるため、アドホック署名に切り替えて常用版を上書きしない。

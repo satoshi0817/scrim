@@ -1616,6 +1616,7 @@ final class OverlayController {
         case 14: add(WidgetSpec(kind: .worldclock).url, at: target)
         case 13: add(WidgetSpec(kind: .upcoming).url, at: target)
         case 16: add(WidgetSpec(kind: .notionTasks).url, at: target)
+        case 17: add(WidgetSpec(kind: .aiUsage).url, at: target)
         case 3:
             let picker = NSOpenPanel(); picker.canChooseDirectories = false; picker.allowsMultipleSelection = true
             picker.allowedContentTypes = [.pdf, .html, .plainText, .rtf, UTType(filenameExtension: "md") ?? .plainText,

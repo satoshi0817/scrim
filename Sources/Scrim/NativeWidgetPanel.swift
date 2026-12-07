@@ -27,6 +27,7 @@ import ScrimCore
     private var task: Task<Void, Never>?
     private var revision = 0
     @Published private(set) var active = false
+    @Published private(set) var aiUsageRefreshRequest = 0
     init(spec: WidgetSpec, provider: any WeatherProviding = WeatherService.shared) {
         self.spec = spec; self.provider = provider; clockStyle = spec.clockStyle
         upcoming = spec.kind == .upcoming
@@ -72,6 +73,7 @@ import ScrimCore
     }
     func refresh(force: Bool = false) {
         now = Date()
+        if spec.kind == .aiUsage { aiUsageRefreshRequest += 1; return }
         upcoming?.refresh(now: now)
         if spec.kind == .notionTasks { notion.refresh(force: force) }
         if spec.kind == .weather && showsHourly { refreshHourly(force: force) }
@@ -138,10 +140,11 @@ struct WidgetPanelView: View {
                     if let upcoming = model.upcoming {
                         UpcomingEventsView(model: upcoming, now: model.now, size: geometry.size, editing: model.isEditing)
                     }
+                case .aiUsage: AIUsagePanel(active: model.active, openWebLink: openWebLink, refreshRequest: model.aiUsageRefreshRequest)
                 case .notionTasks: NotionTasksView(model: model.notion, now: model.now, size: geometry.size, editing: model.isEditing)
                 }
             }
-            .padding([.upcoming, .notionTasks].contains(model.spec.kind) ? 0 : model.spec.kind == .weather ? min(24, min(geometry.size.width, geometry.size.height) * 0.075) : compact ? 16 : 24)
+            .padding([.upcoming, .notionTasks, .aiUsage].contains(model.spec.kind) ? 0 : model.spec.kind == .weather ? min(24, min(geometry.size.width, geometry.size.height) * 0.075) : compact ? 16 : 24)
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .background(accent.background)

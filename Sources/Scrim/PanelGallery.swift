@@ -18,6 +18,7 @@ struct PanelGallery: View {
     private let widgets = [
         Entry(15,"電卓","四則演算・符号変更・パーセント","plus.forwardslash.minus",ScrimPalette.amber),
         Entry(13,"次の予定","予定一覧と開始までの残り時間","calendar.badge.clock",ScrimPalette.red),
+        Entry(17,"AI利用状況","ChatGPT・Claude・Grokの利用枠とAPI支出","gauge.with.dots.needle.50percent"),
         Entry(16,"Notionタスク","未完了タスクの一覧・追加・完了","checklist"),
         Entry(10,"東京の天気","気温と3時間ごとの予報","cloud.sun.fill"),
         Entry(11,"時計","アナログまたはデジタルの時計","clock.fill"),
@@ -58,6 +59,15 @@ struct PanelGallery: View {
                         .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
                 }
             }.frame(maxWidth: 184)
+        case 17:
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(["ChatGPT", "Claude", "Grok"], id: \.self) { name in
+                    HStack {
+                        Text(name).font(.caption.bold()).frame(width: 64, alignment: .leading)
+                        ProgressView(value: name == "Claude" ? 0.72 : 0.38).frame(width: 85)
+                    }
+                }
+            }
         case 16:
             VStack(alignment: .leading, spacing: 7) {
                 ForEach([("checkmark.circle.fill", "資料を共有"), ("circle", "見積もりを確認"), ("circle", "週次レポート")], id: \.1) { symbol, title in

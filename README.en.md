@@ -28,6 +28,7 @@ Scrim opens on the display under the pointer. In Settings → Panels → Display
 | Upcoming events and monthly calendar | See events by day, time until the next event, attendance status, and links to join meetings. Choose calendars, the number of days to display, and keywords to exclude. Grant macOS Calendar access to read your events. No Google OAuth setup is required. |
 | Clock and world clock | Switch between analog and digital displays, show several cities on the digital clock, or compare working hours across time zones. |
 | Tokyo weather and calculator | Check the temperature and optional three-hour forecasts, or use the keyboard for basic arithmetic. |
+| AI usage | Compare ChatGPT, Claude, and Grok subscription limits and API spend across accounts. [Setup and provider coverage (Japanese)](docs/ai-usage.md) |
 | Notion tasks | See the open tasks in a Notion database, with the nearest due dates first. Add tasks, complete them (with a few seconds to undo), and edit their names and due dates. |
 | Text | Write notes directly in a panel and apply bold, underline, bullets, or numbered lists. Scrim saves the text and formatting automatically. |
 | Web, Notion, and files | Add a website, a Notion database view, a PDF, a text file, or a local HTML page with its images and stylesheets. |

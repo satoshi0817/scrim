@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 let supportedOptions: Set<String> = ["--peek-review", "--verify-panel-behavior", "--verify-fades", "--verify-widgets", "--widgets-review", "--verify-input-monitoring", "--verify-content",
     "--verify-settings", "--settings-review", "--inspect-calendar-login", "--verify-interactions", "--interaction-review", "--render-previews",
-    "--verify-notion-tasks", "--verify-panel-menu"]
+    "--verify-notion-tasks", "--verify-panel-menu", "--verify-ai-usage"]
 if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") && !supportedOptions.contains($0) }) {
     fputs("Unsupported command-line option.\n", stderr); exit(2)
 }
@@ -240,6 +240,13 @@ if CommandLine.arguments.contains("--verify-panel-behavior") {
     do { try verifyPanelBehavior() }
     catch { fputs("Panel verification failed: \(error)\n", stderr); exit(1) }
     exit(0)
+}
+if CommandLine.arguments.contains("--verify-ai-usage") {
+    Task { @MainActor in
+        do { try await verifyAIUsage(); exit(0) }
+        catch { fputs("AI usage verification failed: \(error)\n", stderr); exit(1) }
+    }
+    app.run(); exit(0)
 }
 if CommandLine.arguments.contains("--verify-fades") {
     Task { @MainActor in
