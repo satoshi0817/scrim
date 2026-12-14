@@ -14,7 +14,7 @@ final class FirstRunGuideView: NSView {
         wantsLayer = true; layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         let title = label("Scrim を使い始める", size: 26)
         title.frame = NSRect(x: 28, y: 324, width: 564, height: 40); addSubview(title)
-        let explanation = label(EntryState(shortcut: shortcut).guideText + "\n短く押すと固定して、ウェブパネルを操作できます。\nEsc・背景クリック・同じショートカットで閉じます。")
+        let explanation = label(EntryState(shortcut: shortcut).guideText + "\n短く押すと固定し、もう一度押して離すと次のページに進みます。\nEsc・背景クリックで閉じます。")
         explanation.maximumNumberOfLines = 4
         explanation.frame = NSRect(x: 28, y: 204, width: 564, height: 108); addSubview(explanation)
         let content = GuideContent(method: method)

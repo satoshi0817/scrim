@@ -1229,6 +1229,13 @@ final class OverlayController {
     private var pagingGesture = false
     private var verticalGesture = false
 
+    func advancePage() {
+        lastEscape = nil
+        let count = store.pageCount
+        guard count > 1 else { return }
+        selectPage((store.currentPage + 1) % count)
+    }
+
     func selectPage(_ index: Int) {
         guard state == .pinned, dialog == nil, panel.attachedSheet == nil,
               (0..<store.pageCount).contains(index), index != store.currentPage, let key = activeDisplay else { return }
