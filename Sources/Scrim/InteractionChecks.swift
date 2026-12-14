@@ -1114,10 +1114,18 @@ private func verifyOverlayShortcutPaging() throws {
     _ = store.appendPage()
     pressHotkey()
     try check(overlay.state == .pinned && store.currentPage == 0, "The shortcut must open the current page")
+    overlay.setEditing(true)
+    overlay.add(WidgetSpec(kind: .clock).url)
+    let clock = try overlay.views.values.first.unwrap("Missing clock")
+    clock.showSettings()
+    clock.chooseMenuItem(PanelView.pageScopeAction)
+    overlay.setEditing(false)
+    try check(clock.sharedAcrossPages, "The editor action must share the clock")
     hotkey(true); hotkey(true)
     try check(overlay.state == .pinned && store.currentPage == 0, "Key-down and repeats must wait for release")
     hotkey(false); hotkey(false)
     try check(store.currentPage == 1, "Releasing the hotkey must advance exactly once")
+    try check(overlay.views[clock.id] === clock, "The shortcut must leave the shared clock mounted")
     try beginDoublePress(at: 1)
     try check(overlay.state == .pinned && store.currentPage == 1, "A partial sequence must leave the current page visible")
     try tap.send(.keyDown, at: 1.25)
@@ -1127,9 +1135,11 @@ private func verifyOverlayShortcutPaging() throws {
     try check(store.currentPage == 2, "A complete sequence must advance exactly one page")
     pressHotkey()
     try check(store.currentPage == 0, "The shortcut must wrap from the last page to the first")
+    try check(overlay.views[clock.id] === clock, "Wrapping must keep the same shared clock")
     for (time, page) in [(3.0, 1), (4.0, 2), (5.0, 0)] {
         try doublePress(at: time)
         try check(overlay.state == .pinned && store.currentPage == page, "The configured sequence must also wrap")
+        try check(overlay.views[clock.id] === clock, "The double-press gesture must keep the shared clock")
     }
     try doublePress(at: 6)
     hotkey(true)
@@ -1158,8 +1168,136 @@ private func verifyOverlayShortcutPaging() throws {
     print("PASS: shortcut and configured double-press paging, wrap, repeats and cancellation, Escape, backdrop, reopening, single page")
 }
 
+private func verifySharedPagePanels(sameLayout: Bool) throws {
+    let suite = "scrim-shared-panels-check-" + UUID().uuidString
+    let defaults = try UserDefaults(suiteName: suite).unwrap("Missing verification defaults")
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let store = SettingsStore(defaults: defaults)
+    store.sameLayoutOnAllDisplays = sameLayout
+    let files = PanelDocumentStorage(directory: directory)
+    let html = try files.create("<input id='draft' value='original'>", kind: .html)
+    let noteFolder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: noteFolder, withIntermediateDirectories: true)
+    let note = noteFolder.appendingPathComponent("note.txt")
+    try "Legacy note".write(to: note, atomically: true, encoding: .utf8)
+    let size = CGSize(width: 1440, height: 900)
+    let grid = PanelGrid(screen: size)
+    let left = FractionalFrame(frame: grid.frame(column: 0, row: 1, columns: 4, rows: 7), screen: size)
+    let right = FractionalFrame(frame: grid.frame(column: 5, row: 5, columns: 4, rows: 2), screen: size)
+    let webRecord = PanelRecord(url: html, placement: left)
+    let noteRecord = PanelRecord(url: note, placement: right)
+    let clock = PanelRecord(url: WidgetSpec(kind: .clock).url, placement: left)
+    store.panels = [webRecord, noteRecord]
+    store.currentPage = store.appendPage()
+    store.panels = [clock]
+    _ = store.appendPage()
+    store.currentPage = 0
+    try check(defaults.data(forKey: "sharedPagePanels") == nil && store.sharedPagePanels.isEmpty,
+              "Legacy page keys must read without any shared-panel setting")
+
+    func requestScopeAction(_ view: PanelView, title: String) throws {
+        let present = view.presentSettings
+        var receivedMenu: PanelMenuModel?
+        view.presentSettings = { view, menu, notion, settings in
+            receivedMenu = menu
+            return present?(view, menu, notion, settings) ?? false
+        }
+        defer { view.presentSettings = present }
+        view.showSettings()
+        let menu = try receivedMenu.unwrap("Missing panel menu")
+        let action = try menu.actions.first(where: { $0.title == title }).unwrap("Scope action: \(title)")
+        view.chooseMenuItem(action.tag)
+    }
+
+    do {
+        let overlay = OverlayController(store: store, websiteDataStore: .nonPersistent(), documentStorage: files)
+        defer { overlay.show(.hidden, immediately: true) }
+        overlay.show(.pinned, immediately: true)
+        try check(Set(overlay.views.keys) == [webRecord.id, noteRecord.id], "Legacy content must open on the original page")
+        overlay.setEditing(true)
+        let view = try overlay.views[webRecord.id].unwrap("Missing legacy HTML panel")
+        let web = try view.web.unwrap("Missing shared WebView")
+        try waitFor("shared HTML fixture") { !web.isLoading && web.url == html }
+        try requestScopeAction(view, title: "すべてのページに表示")
+        try check(store.panels.map(\.id) == [noteRecord.id] && store.sharedPagePanels.map(\.id) == [webRecord.id],
+                  "Pinning must transfer ownership without copying the document")
+        let originalFrame = view.frame
+        _ = try javascript("document.querySelector('#draft').value = 'kept'", in: web)
+        overlay.selectPage(1)
+        let localFrame = try overlay.views[clock.id].unwrap("Missing page-local clock").frame
+        try check(overlay.views[noteRecord.id] == nil && overlay.views[webRecord.id] === view && view.frame == originalFrame,
+                  "Switching must keep the shared view and frame while replacing local content")
+        try check(!localFrame.intersects(originalFrame) && store.panels.first?.placement == clock.placement,
+                  "Local content must make room without overwriting its saved placement")
+        overlay.selectPage(2)
+        try check(Set(overlay.views.keys) == [webRecord.id], "A blank page should show only shared panels")
+        let draft = try javascript("document.querySelector('#draft').value", in: web) as? String
+        try check(view.web === web && draft == "kept", "Shared WebKit input must survive more than one page switch")
+        overlay.selectPage(0)
+        let sharedNote = try overlay.views[noteRecord.id].unwrap("Missing legacy note")
+        try requestScopeAction(sharedNote, title: "すべてのページに表示")
+        overlay.selectPage(1)
+        try check(overlay.views[noteRecord.id] === sharedNote && store.panelsAcrossPages().filter { $0.id == noteRecord.id }.count == 1,
+                  "A shared note must have one identity across all pages")
+        overlay.setEditing(false)
+        let memo = try sharedNote.subviews.compactMap { $0 as? NativeNotePanel }.first.unwrap("Missing shared note editor")
+        let editor = memo.editor
+        editor.insertText("Edited shared note", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        overlay.selectPage(2)
+        try check(editor.string == "Edited shared note" && overlay.views[noteRecord.id] === sharedNote,
+                  "Editing a shared note must be visible after switching to another page")
+        overlay.selectPage(1)
+    }
+
+    let reopened = SettingsStore(defaults: try UserDefaults(suiteName: suite).unwrap("Missing reopened defaults"))
+    let overlay = OverlayController(store: reopened, websiteDataStore: .nonPersistent(), documentStorage: files)
+    defer { overlay.show(.hidden, immediately: true) }
+    overlay.show(.pinned, immediately: true)
+    try check(reopened.currentPage == 1 && Set(overlay.views.keys) == [clock.id, webRecord.id, noteRecord.id],
+              "Reopening must restore the last page with both shared panels and its own panel")
+    let persistedNote = try PanelDocumentStorage.readText(at: files.contentURL(for: note)).string
+    let legacyNote = try String(contentsOf: note, encoding: .utf8)
+    try check(persistedNote == "Edited shared note" && legacyNote == "Legacy note",
+              "A document edit must survive reopening and preserve its legacy source")
+    let reopenedWeb = try overlay.views[webRecord.id].flatMap(\.web).unwrap("Missing reopened WebView")
+    try waitFor("reopened shared HTML") { !reopenedWeb.isLoading && reopenedWeb.url == html }
+    overlay.setEditing(true)
+    let sharedNote = try overlay.views[noteRecord.id].unwrap("Shared note did not reopen")
+    try requestScopeAction(sharedNote, title: "このページだけに表示")
+    try check(reopened.panels.map(\.id).contains(noteRecord.id) && reopened.sharedPagePanels.map(\.id) == [webRecord.id],
+              "Unpinning must keep the original note in the current page")
+    overlay.selectPage(0)
+    try check(overlay.views[noteRecord.id] == nil, "An unpinned note must disappear from other pages")
+    overlay.removeCurrentPage(0)
+    try check(overlay.views[webRecord.id] != nil && overlay.views[noteRecord.id] != nil,
+              "Deleting the source page must keep shared content and the neighboring page's note")
+    let sharedWeb = try overlay.views[webRecord.id].unwrap("Missing shared HTML after deleting page")
+    sharedWeb.showSettings()
+    sharedWeb.chooseMenuItem(3)
+    overlay.selectPage(1)
+    try check(overlay.views.isEmpty && reopened.sharedPagePanels.isEmpty && FileManager.default.fileExists(atPath: html.path),
+              "Removing a shared panel must affect every page and preserve its document")
+    let capacity = SettingsStore(storage: MemorySettingsStorage())
+    capacity.panels = [webRecord]
+    capacity.currentPage = capacity.appendPage()
+    let fullPage = (0..<PanelPool.maximum).map { _ in PanelRecord(url: clock.url, placement: clock.placement) }
+    capacity.panels = fullPage
+    capacity.currentPage = 0
+    try check(!capacity.setPanelSharedAcrossPages(webRecord, shared: true) && capacity.panels.map(\.id) == [webRecord.id],
+              "Pinning must preserve both pages when a destination is full")
+    capacity.currentPage = 1
+    try check(capacity.panels.map(\.id) == fullPage.map(\.id), "A full page must keep all of its panels")
+    print("PASS: legacy pages, editor share and unshare, shared WebKit state and frames, page-local layout, persistent reopening, document editing and deletion (same display layout: \(sameLayout))")
+}
+
 func verifyPanelBehavior() throws {
     try verifyOverlayShortcutPaging()
+    try verifySharedPagePanels(sameLayout: true)
+    try verifySharedPagePanels(sameLayout: false)
     let storage = MemorySettingsStorage()
     let store = SettingsStore(storage: storage)
     let transient = URL(string: "https://calendar.notion.com/auth?code=synthetic-only")!

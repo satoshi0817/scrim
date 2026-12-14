@@ -37,12 +37,16 @@ public enum WebPanelPolicy {
 
 public extension SettingsStore {
     func normalizeWebLaunchURLs() {
-        var shared = panels
-        let sharedChanged = shared.contains { WebPanelPolicy.launchURL($0.url) != $0.url }
-        if sharedChanged {
-            for index in shared.indices { shared[index].url = WebPanelPolicy.launchURL(shared[index].url) }
-            panels = shared
+        func normalized(_ records: [PanelRecord]) -> [PanelRecord]? {
+            guard records.contains(where: { WebPanelPolicy.launchURL($0.url) != $0.url }) else { return nil }
+            return records.map { record in
+                var record = record
+                record.url = WebPanelPolicy.launchURL(record.url)
+                return record
+            }
         }
+        if let local = normalized(panels) { panels = local }
+        if let shared = normalized(sharedPagePanels) { sharedPagePanels = shared }
         var layouts = layoutsByDisplay
         var changed = false
         for key in Array(layouts.keys) {

@@ -39,16 +39,47 @@ public struct PanelPacking {
         return best
     }
 
-    public func layout(target: CGRect, others: [CGRect]) -> (target: CGRect, others: [CGRect])? {
+    public func layout(target: CGRect, others: [CGRect], fixed: [CGRect] = []) -> (target: CGRect, others: [CGRect])? {
         let tile = cells(target)
-        let originals = others.map(cells)
+        let snapped = frame(tile)
+        guard !fixed.contains(where: { overlaps($0, snapped) }),
+              let result = fit(others.map(cells), around: [tile] + fixed.compactMap(blockedCells)) else { return nil }
+        return (snapped, result.map(frame))
+    }
+
+    /// Finds room around shared panels without changing any of their frames.
+    public func fitLocalPanels(_ frames: [CGRect], around fixed: [CGRect]) -> [CGRect]? {
+        let conflicts = frames.map { frame in fixed.contains { overlaps($0, frame) } }
+        guard conflicts.contains(true) else { return frames }
+        let originals = frames.map(cells)
+        return fit(originals, around: fixed.compactMap(blockedCells))?.enumerated().map { index, fitted in
+            fitted == originals[index] && !conflicts[index] ? frames[index] : frame(fitted)
+        }
+    }
+
+    private func overlaps(_ a: CGRect, _ b: CGRect) -> Bool { !a.intersection(b).isEmpty }
+
+    /// A relative shared frame can fall between grid lines on another display.
+    private func blockedCells(_ obstacle: CGRect) -> CGRect? {
+        var blocked = CGRect.null
+        for row in 0..<rows {
+            for column in 0..<columns where overlaps(obstacle, grid.frame(column: column, row: row, columns: 1, rows: 1)) {
+                blocked = blocked.union(CGRect(x: column, y: row, width: 1, height: 1))
+            }
+        }
+        return blocked.isNull ? nil : blocked
+    }
+
+    private func fit(_ originals: [CGRect], around obstacles: [CGRect]) -> [CGRect]? {
         var occupied = Array(repeating: false, count: rows * columns)
         var remaining = occupied.count
         func reserve(_ rect: CGRect) {
             for y in Int(rect.minY)..<Int(rect.maxY) {
-                for x in Int(rect.minX)..<Int(rect.maxX) { occupied[y * columns + x] = true }
+                for x in Int(rect.minX)..<Int(rect.maxX) where !occupied[y * columns + x] {
+                    occupied[y * columns + x] = true
+                    remaining -= 1
+                }
             }
-            remaining -= Int(rect.width * rect.height)
         }
         func isFree(_ rect: CGRect) -> Bool {
             for y in Int(rect.minY)..<Int(rect.maxY) {
@@ -57,18 +88,23 @@ public struct PanelPacking {
             }
             return true
         }
-        reserve(tile)
-        guard remaining >= others.count else { return nil }
+        obstacles.forEach(reserve)
+        guard remaining >= originals.count else { return nil }
         var result = originals
         // Keep unaffected tiles first. Reserve at least one cell for each remaining tile.
+        func overlap(_ tile: CGRect) -> CGFloat {
+            obstacles.reduce(0) { total, obstacle in
+                let overlap = tile.intersection(obstacle)
+                return total + (overlap.isNull ? 0 : overlap.width * overlap.height)
+            }
+        }
         let order = originals.indices.sorted {
-            let a = originals[$0].intersection(tile), b = originals[$1].intersection(tile)
-            let aa = a.isNull ? 0 : a.width*a.height, ba = b.isNull ? 0 : b.width*b.height
+            let aa = overlap(originals[$0]), ba = overlap(originals[$1])
             return aa == ba ? $0 < $1 : aa < ba
         }
         for (offset, index) in order.enumerated() {
             let original = originals[index]
-            let budget = remaining - (others.count - offset - 1)
+            let budget = remaining - (originals.count - offset - 1)
             // An unchanged tile is the unique zero-cost fit if it leaves enough cells for later tiles.
             if Int(original.width * original.height) <= budget && isFree(original) {
                 reserve(original)
@@ -95,6 +131,6 @@ public struct PanelPacking {
             result[index] = best
             reserve(best)
         }
-        return (frame(tile), result.map(frame))
+        return result
     }
 }
