@@ -283,12 +283,16 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         guard mode != webDisplayMode else { return }
         webDisplayMode = mode
         if let web, !url.isFileURL {
-            web.customUserAgent = mode == .mobile ? Self.mobileUserAgent : nil
+            web.customUserAgent = webUserAgent(for: web.url ?? url)
             needsLayout = true; layoutSubtreeIfNeeded()
             web.reload()
         }
     }
     private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private func webUserAgent(for url: URL) -> String? {
+        if webDisplayMode == .mobile && !self.url.isFileURL { return Self.mobileUserAgent }
+        return SlackWebNavigation.userAgent(for: url)
+    }
     func prepareAgendaPresentation(resetScroll: Bool) {
         widgetPanel?.model.upcoming?.beginPresentation(resetScroll: resetScroll)
     }
@@ -464,7 +468,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         let view = PanelWebView(frame: .zero, configuration: configuration)
         // A live WebView takes a fresh snapshot the next time it sleeps.
         image.image = nil
-        if webDisplayMode == .mobile && !url.isFileURL { view.customUserAgent = Self.mobileUserAgent }
+        view.customUserAgent = webUserAgent(for: url)
         web = view; view.navigationDelegate = self; view.uiDelegate = browser
         view.allowsBackForwardNavigationGestures = true
         addSubview(view, positioned: .below, relativeTo: image); needsLayout = true
@@ -558,7 +562,14 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         setDormantAppearance(true)
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(browser.openActivatedLink(action, in: webView) ? .cancel : .allow)
+        if browser.openActivatedLink(action, in: webView) {
+            decisionHandler(.cancel)
+            return
+        }
+        if action.targetFrame?.isMainFrame == true, let url = action.request.url {
+            webView.customUserAgent = webUserAgent(for: url)
+        }
+        decisionHandler(.allow)
     }
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
         openExternally(url)

@@ -1,6 +1,14 @@
 import Foundation
 
 public enum WebPanelPolicy {
+    public static let slackDomain = "slack.com"
+
+    public static func isSlackWeb(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
+        return host == slackDomain || host.hasSuffix("." + slackDomain)
+    }
+
     /// Standard Notion "Copy link to view" URLs identify the selected view with v.
     public static func notionViewURL(_ input: String) -> URL? {
         guard var parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -27,6 +35,8 @@ public enum WebPanelPolicy {
     public static func savedURL(_ navigated: URL, previous: URL) -> URL {
         if notionViewURL(previous.absoluteString) != nil { return previous }
         if isNotionCalendar(previous) { return launchURL(previous) }
+        // Slack may detour through sign-in before returning to the workspace or channel.
+        if isSlackWeb(previous) { return previous }
         let parts = URLComponents(url: navigated, resolvingAgainstBaseURL: false)
         let transient = ["code", "access_token", "id_token", "refresh_token"]
         if parts?.queryItems?.contains(where: { transient.contains($0.name.lowercased()) }) == true { return launchURL(previous) }

@@ -2,6 +2,7 @@
 """Local WebKit regression fixture; no real accounts or credentials."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
+from html import escape
 
 class Handler(BaseHTTPRequestHandler):
     def html(self, content):
@@ -40,6 +41,8 @@ addEventListener('message',e=>{if(e.origin===location.origin && e.data==='comple
         elif self.path == '/signed-in':
             authenticated = 'session=fixture' in self.headers.get('Cookie', '')
             self.html('<title>ログイン済み</title><h1>' + ('signed-in' if authenticated else 'session-missing') + '</h1>')
+        elif self.path == '/user-agent':
+            self.html('<body>' + escape(self.headers.get('User-Agent', '')) + '</body>')
         else:
             self.send_error(404)
 

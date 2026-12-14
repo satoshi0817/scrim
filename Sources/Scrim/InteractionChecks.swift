@@ -141,10 +141,55 @@ func verifyInteractions(fixture: URL) throws {
     controller.touch(record.id)
     try waitFor("wake after eviction") { view.web?.isLoading == false && view.web?.url?.path == "/signed-in" }
     try check(preview.isHidden && preview.image == nil, "The live WebView must release its previous snapshot")
+    try verifySlackWebNavigation(in: view, fixture: fixture)
     view.command?(3)
     try check(controller.views[record.id] == nil && controller.records.count == PanelPool.liveLimit, "Edit mode must close only the selected panel")
     try MainActor.assumeIsolated { try verifyWebRelease(fixture: fixture) }
     print("PASS: regular, target-blank, router and menu links; same-page anchor; mode lock, grid drag, edit-only add/close, OAuth popup, cookies, POST redirect, opener + storage callbacks, window.close, session restoration")
+}
+
+private func verifySlackWebNavigation(in panel: PanelView, fixture: URL) throws {
+    let web = try panel.web.unwrap("Missing Slack test WebKit view")
+    let defaultAgent = try (javascript("navigator.userAgent", in: web) as? String).unwrap("Missing WebKit user agent")
+    let workspace = URL(string: "https://app.slack.com/client/T0000000000/C0000000000")!
+    let nextChannel = "/client/T0000000000/C0000000001"
+    var opened: [URL] = []
+    panel.browser.openWebLink = { opened.append($0) }
+    web.loadHTMLString("""
+        <!doctype html><title>Synthetic Slack router</title>
+        <p><a id="channel" href="\(nextChannel)" onclick="event.preventDefault(); history.pushState({}, '', this.href)">Channel</a></p>
+        <p><a id="external" href="https://app.slack.com.example.invalid/" onclick="event.preventDefault()">External</a></p>
+        <p><a id="new-tab" href="\(nextChannel)" target="_blank">New tab</a></p>
+        """, baseURL: workspace)
+    try waitFor("synthetic Slack interface") { !web.isLoading && web.title == "Synthetic Slack router" }
+    let slackAgent = try javascript("navigator.userAgent", in: web) as? String
+    try check(slackAgent?.contains("Safari/605.1.15 Scrim") == true && slackAgent != defaultAgent,
+              "The Slack desktop panel must report the installed Safari version and identify itself as Scrim")
+
+    try clickElement("channel", in: web)
+    try waitFor("Slack client-side channel navigation") { web.url?.path == nextChannel }
+    try check(opened.isEmpty, "Slack's channel router must stay in the panel")
+    try clickElement("external", in: web)
+    try clickElement("new-tab", in: web)
+    try waitFor("external Slack links") { opened.count == 2 }
+    try check(opened.map(\.absoluteString) == ["https://app.slack.com.example.invalid/", "https://app.slack.com" + nextChannel]
+              && !panel.browser.hasOpenWindows && web.url?.path == nextChannel,
+              "Slack external and new-tab links must keep the default browser behavior")
+
+    let echo = URL(string: "/user-agent", relativeTo: fixture)!.absoluteURL
+    _ = try javascript("Boolean(window.open('\(echo.absoluteString)', 'fixture-provider'))", in: web)
+    try waitFor("non-Slack sign-in popup") {
+        panel.browser.popupWebViews.first?.url == echo && panel.browser.popupWebViews.first?.isLoading == false
+    }
+    let popup = try panel.browser.popupWebViews.first.unwrap("Missing non-Slack popup")
+    let popupAgents = try javascript("[navigator.userAgent, document.body.innerText]", in: popup) as? [String]
+    try check(popupAgents == [defaultAgent, defaultAgent], "An identity provider popup must receive the normal WebKit user agent")
+    panel.browser.closeAll()
+    web.load(URLRequest(url: echo))
+    try waitFor("non-Slack page after Slack") { !web.isLoading && web.url == echo }
+    let pageAgents = try javascript("[navigator.userAgent, document.body.innerText]", in: web) as? [String]
+    try check(pageAgents == popupAgents, "Leaving Slack must restore the normal user agent for the next page and HTTP request")
+    print("PASS: Slack user agent, client-side channel navigation, external and new-tab links, and default WebKit identity off Slack")
 }
 
 func inspectCalendarLogin() throws {
