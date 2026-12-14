@@ -100,7 +100,7 @@ func verifyInteractions(fixture: URL) throws {
         expected.append(URL(string: path, relativeTo: fixture)!.absoluteURL)
         try clickElement(id, in: web)
         try waitFor(id + " link") { opened.count >= expected.count }
-        try check(opened == expected && web.url == fixture && !view.browser.hasOpenWindows,
+        try check(opened == expected && web.url == fixture && !view.browser.hasOpenWindows && webError(in: view) == nil,
                   "Each link must open the original URL once and keep its panel on the original page: " + id)
     }
     controller.setEditing(true)
@@ -145,7 +145,118 @@ func verifyInteractions(fixture: URL) throws {
     view.command?(3)
     try check(controller.views[record.id] == nil && controller.records.count == PanelPool.liveLimit, "Edit mode must close only the selected panel")
     try MainActor.assumeIsolated { try verifyWebRelease(fixture: fixture) }
+    try verifyWebProcessRecovery(fixture: fixture)
+    try verifyWebLoadRetry(fixture: fixture)
     print("PASS: regular, target-blank, router and menu links; same-page anchor; mode lock, grid drag, edit-only add/close, OAuth popup, cookies, POST redirect, opener + storage callbacks, window.close, session restoration")
+}
+
+private func webRecoveryPanel(fixture: URL, path: String) throws -> (OverlayController, PanelView, WKWebsiteDataStore) {
+    let dataStore = WKWebsiteDataStore.nonPersistent()
+    let controller = OverlayController(store: SettingsStore(storage: MemorySettingsStorage()), websiteDataStore: dataStore)
+    controller.show(.pinned, immediately: true)
+    controller.setEditing(true)
+    controller.add(URL(string: path, relativeTo: fixture)!.absoluteURL)
+    controller.setEditing(false)
+    return (controller, try controller.views.values.first.unwrap("Missing recovery fixture panel"), dataStore)
+}
+
+private func loadedWebView(_ panel: PanelView, title: String) throws -> WKWebView {
+    try waitFor(title) { panel.web?.isLoading == false && panel.web?.title == title }
+    return try panel.web.unwrap("Missing loaded WebKit view")
+}
+
+private func webError(in panel: PanelView) -> WebPanelErrorView? {
+    panel.subviews.compactMap { $0 as? WebPanelErrorView }.first { !$0.isHidden }
+}
+
+private func verifyWebProcessRecovery(fixture: URL) throws {
+    let (controller, panel, dataStore) = try webRecoveryPanel(fixture: fixture, path: "/recovery")
+    defer { controller.show(.hidden, immediately: true) }
+    let initial = try loadedWebView(panel, title: "Recovery fixture")
+    _ = try javascript("document.cookie='recovery_session=fixture; path=/'; localStorage.setItem('recovery', 'fixture')", in: initial)
+    controller.show(.hidden, immediately: true)
+    // Deliver the same delegate notification WebKit sends when its renderer exits.
+    panel.webViewWebContentProcessDidTerminate(initial)
+    try check(panel.web === initial, "A hidden panel must defer process recovery")
+    controller.releaseWebPanels(force: true)
+    try check(panel.web == nil, "A pending process recovery must survive the hidden release")
+    controller.show(.pinned, immediately: true)
+    let recovered = try loadedWebView(panel, title: "Recovery fixture")
+    try check(recovered !== initial && recovered.configuration.websiteDataStore === dataStore && webError(in: panel) == nil,
+              "Reopening must create a healthy view using the original data store")
+    let storedSession = try javascript("document.cookie.includes('recovery_session=fixture') && localStorage.getItem('recovery') === 'fixture'", in: recovered) as? Bool
+    try check(storedSession == true, "Automatic recovery must keep cookies and localStorage")
+    panel.webViewWebContentProcessDidTerminate(initial)
+    try check(panel.web === recovered && webError(in: panel) == nil, "Callbacks from discarded views must be ignored")
+
+    panel.webViewWebContentProcessDidTerminate(recovered)
+    let errorView = try webError(in: panel).unwrap("A second renderer failure must show an error")
+    try check(panel.web === recovered && errorView.retryButton.isEnabled, "A repeated renderer failure must stop automatic recovery")
+    controller.show(.hidden, immediately: true)
+    controller.releaseWebPanels(force: true)
+    controller.show(.peek, immediately: true)
+    try check(panel.web == nil && webError(in: panel) === errorView, "Reopening a failed view must not reset the retry budget")
+    errorView.retryButton.performClick(nil)
+    let retried = try loadedWebView(panel, title: "Recovery fixture")
+    try check(retried !== recovered && webError(in: panel) == nil, "Explicit retry must work in interactive peek")
+
+    controller.show(.pinned, immediately: true)
+    panel.webViewWebContentProcessDidTerminate(retried)
+    let visibleRecovery = try loadedWebView(panel, title: "Recovery fixture")
+    try check(visibleRecovery !== retried, "A visible renderer can recover once after user retry")
+    panel.reloadContent()
+    let postForm = try loadedWebView(panel, title: "Recovery fixture")
+    _ = try javascript("document.querySelector('form').requestSubmit()", in: postForm)
+    let submitted = try loadedWebView(panel, title: "Submitted fixture form")
+    panel.webViewWebContentProcessDidTerminate(submitted)
+    try check(panel.web === submitted && webError(in: panel) != nil, "The completed POST must not be replayed by recovery")
+    try webError(in: panel).unwrap("Missing POST error").retryButton.performClick(nil)
+    let afterPost = try loadedWebView(panel, title: "Recovery fixture")
+    let postCount = try javascript("document.cookie.includes('recovery_post=1')", in: afterPost) as? Bool
+    try check(postCount == true, "Explicit retry must start from the original GET URL without repeating the POST")
+
+    let callback = URL(string: "/oauth/callback?code=synthetic", relativeTo: fixture)!.absoluteURL
+    afterPost.load(URLRequest(url: callback))
+    let callbackView = try loadedWebView(panel, title: "Fixture callback")
+    panel.webViewWebContentProcessDidTerminate(callbackView)
+    try check(panel.web === callbackView && webError(in: panel) != nil, "An auth callback must wait for explicit retry")
+    try webError(in: panel).unwrap("Missing callback error").retryButton.performClick(nil)
+    let opener = try loadedWebView(panel, title: "Recovery fixture")
+    _ = try javascript("Boolean(window.open('about:blank', 'recovery-auth'))", in: opener)
+    try waitFor("recovery auth popup") { panel.browser.hasOpenWindows }
+    panel.webViewWebContentProcessDidTerminate(opener)
+    let popupError = try webError(in: panel).unwrap("Missing popup error")
+    try check(panel.browser.hasOpenWindows && !popupError.retryButton.isEnabled, "Recovery must keep the popup open")
+    panel.browser.closeAll()
+    try check(panel.web === opener && popupError.retryButton.isEnabled, "Closing an auth popup must enable manual retry only")
+    print("PASS: WebContent recovery while hidden and visible, cookie and localStorage preservation, stale notifications, bounded retries, no auth or POST replay")
+}
+
+private func verifyWebLoadRetry(fixture: URL) throws {
+    let (controller, panel, dataStore) = try webRecoveryPanel(fixture: fixture, path: "/recovery-reopen")
+    defer { controller.show(.hidden, immediately: true) }
+    let initial = try loadedWebView(panel, title: "Recovery reconnect")
+    controller.show(.hidden, immediately: true)
+    controller.releaseWebPanels(force: true)
+    controller.show(.pinned, immediately: true)
+    try waitFor("disconnected WebView shows retry") { webError(in: panel) != nil }
+    let failure = try panel.web.unwrap("Missing disconnected view")
+    let retry = try webError(in: panel).unwrap("Missing disconnected error").retryButton
+    try check(failure !== initial && retry.isEnabled, "A real navigation failure after reopening must present an actionable error")
+    var cookies: [HTTPCookie]?
+    dataStore.httpCookieStore.getAllCookies { cookies = $0 }
+    try waitFor("disconnect fixture cookie") { cookies != nil }
+    let cookie = try (cookies ?? []).first(where: { $0.name == "drop_recovery" }).unwrap("Missing disconnect fixture cookie")
+    var connected = false
+    dataStore.httpCookieStore.delete(cookie) { connected = true }
+    try waitFor("remove simulated network interruption") { connected }
+    controller.show(.hidden, immediately: true)
+    controller.show(.pinned, immediately: true)
+    try check(panel.web === failure && webError(in: panel) != nil, "A failed load must wait for user retry even after reopening")
+    retry.performClick(nil)
+    let restored = try loadedWebView(panel, title: "Recovery reconnect")
+    try check(restored !== failure && webError(in: panel) == nil, "Retry must load again and clear the error")
+    print("PASS: transport failure after hidden release, in-panel error, explicit retry after connectivity returns")
 }
 
 private func verifySlackWebNavigation(in panel: PanelView, fixture: URL) throws {

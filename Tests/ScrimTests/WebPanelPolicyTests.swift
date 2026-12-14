@@ -35,6 +35,24 @@ final class WebPanelPolicyTests: XCTestCase {
             XCTAssertEqual(WebPanelPolicy.savedURL(URL(string: address)!, previous: channel), channel)
         }
     }
+    func testAutomaticRecoveryUsesThePanelSiteAndAvoidsAuthenticationURLs() {
+        let launch = URL(string: "https://app.slack.com/client/T123/C456")!
+        for address in ["https://app.slack.com:443/client/T123/C789", "https://team.slack.com/archives/T123"] {
+            XCTAssertTrue(WebPanelPolicy.allowsAutomaticRecovery(from: launch, to: URL(string: address)!), address)
+        }
+        for address in ["https://app.slack.com/workspace-signin", "https://auth.slack.com/",
+                        "https://app.slack.com/callback?code=synthetic", "https://app.slack.com/#access_token=synthetic",
+                        "https://app.slack.com/client?redirect_uri=synthetic", "https://user@app.slack.com/client",
+                        "http://app.slack.com/client", "https://idp.example.invalid/",
+                        "https://app.slack.com:8443/client"] {
+            let url = URL(string: address)!
+            XCTAssertFalse(WebPanelPolicy.allowsAutomaticRecovery(from: launch, to: url), address)
+            XCTAssertFalse(WebPanelPolicy.allowsAutomaticRecovery(from: url, to: launch), address)
+        }
+        let local = URL(string: "http://127.0.0.1:18764/page")!
+        XCTAssertTrue(WebPanelPolicy.allowsAutomaticRecovery(from: local, to: local))
+        XCTAssertFalse(WebPanelPolicy.allowsAutomaticRecovery(from: local, to: URL(string: "http://localhost:18764/page")!))
+    }
     func testPeekPreferenceCanRestoreClickThroughBehavior() {
         XCTAssertFalse(VisibilityPlan(state: .peek).ignoresMouseEvents)
         XCTAssertTrue(VisibilityPlan(state: .peek, peekAllowsInteraction: false).ignoresMouseEvents)

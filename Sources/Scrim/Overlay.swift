@@ -123,6 +123,16 @@ private struct PanelResizeEdges: OptionSet {
 }
 
 final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
+    private enum WebFailure {
+        case navigation
+        case processTerminated(recoverOnShow: Bool)
+
+        var processTerminated: Bool {
+            if case .processTerminated = self { return true }
+            return false
+        }
+    }
+
     let id: UUID
     var url: URL
     var web: WKWebView?
@@ -136,6 +146,14 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     private let notes: PanelNotes?
     private let weatherProvider: any WeatherProviding
     private var fileError: FilePanelErrorView?
+    private let webLaunchURL: URL
+    private var webError: WebPanelErrorView?
+    private var webFailure: WebFailure?
+    private var triedAutomaticWebRecovery = false
+    private var nextWebURL: URL?
+    private var webNavigation: WKNavigation?
+    private var lastMainFrameRequestIsSafe = false
+    private var navigationIncludesUnsafeRequest = false
     private(set) var fileState: FilePanelState
     private let image = NSImageView()
     private let dormant = label("休止中")
@@ -158,6 +176,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     var presentSettings: ((PanelView, PanelMenuModel, NotionTasksModel?, AnyView?) -> Bool)?
     var dismissSettings: (() -> Void)?
     var saveWebSettings: ((URL, WebDisplayMode) -> Void)?
+    var activateForWebRetry: (() -> Void)?
     private var settingsNotion: NotionTasksModel?
     private var hoverArea: NSTrackingArea?
     private var hovering = false { didSet { if hovering != oldValue { updateEditChrome() } } }
@@ -183,9 +202,14 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         self.weatherProvider = weatherProvider
         self.fileReadAccessRoot = fileReadAccessRoot
         self.websiteDataStore = websiteDataStore
-        id = record.id; url = WebPanelPolicy.launchURL(record.url); fileState = FilePanelState(url: notes?.files.contentURL(for: url) ?? url)
+        let launchURL = WebPanelPolicy.launchURL(record.url)
+        id = record.id; url = launchURL; webLaunchURL = launchURL
+        fileState = FilePanelState(url: notes?.files.contentURL(for: launchURL) ?? launchURL)
         super.init(frame: .zero)
-        browser.onLastWindowClosed = { [weak self] in self?.didSleep?() }
+        browser.onLastWindowClosed = { [weak self] in
+            if let failure = self?.webFailure { self?.showWebError(failure) }
+            self?.didSleep?()
+        }
         browser.openWebLink = { [weak self] url in
             DefaultBrowser.open(url) { self?.didOpenWebLink?() }
         }
@@ -250,6 +274,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         }
         document?.frame = content
         fileError?.frame = content
+        webError?.frame = content
         let imageWidth = webDisplayMode == .mobile && ["http", "https"].contains(url.scheme ?? "") ? min(390, content.width) : content.width
         image.frame = NSRect(x: content.midX-imageWidth/2, y: content.minY, width: imageWidth, height: content.height)
         previewContent?.frame = content
@@ -282,10 +307,10 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     func setWebDisplayMode(_ mode: WebDisplayMode) {
         guard mode != webDisplayMode else { return }
         webDisplayMode = mode
-        if let web, !url.isFileURL {
+        if let web, webFailure == nil, !url.isFileURL {
             web.customUserAgent = webUserAgent(for: web.url ?? url)
             needsLayout = true; layoutSubtreeIfNeeded()
-            web.reload()
+            webNavigation = web.reload()
         }
     }
     private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -396,6 +421,9 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     func wake() {
         if sleeping, web != nil {
             epoch += 1; sleeping = false; setDormantAppearance(false)
+        }
+        if let webFailure {
+            if !recoverWebProcessIfVisible() { showWebError(webFailure) }
             return
         }
         guard web == nil, document == nil else { return }
@@ -462,27 +490,67 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
             setDormantAppearance(false); needsLayout = true; return
         default: break
         }
+        startWebContent(at: nextWebURL ?? url)
+        nextWebURL = nil
+    }
+    private func startWebContent(at address: URL) {
         epoch += 1; sleeping = false; setDormantAppearance(false)
+        webError?.isHidden = true
+        lastMainFrameRequestIsSafe = false
+        navigationIncludesUnsafeRequest = false
         spinner.startAnimation(nil)
         let configuration = BrowserWindows.panelConfiguration(dataStore: websiteDataStore)
         let view = PanelWebView(frame: .zero, configuration: configuration)
         // A live WebView takes a fresh snapshot the next time it sleeps.
         image.image = nil
-        view.customUserAgent = webUserAgent(for: url)
+        view.customUserAgent = webUserAgent(for: address)
         web = view; view.navigationDelegate = self; view.uiDelegate = browser
         view.allowsBackForwardNavigationGestures = true
         addSubview(view, positioned: .below, relativeTo: image); needsLayout = true
         if case .html(let file) = fileState.source {
-            view.loadFileURL(file, allowingReadAccessTo: fileReadAccessRoot ?? file.deletingLastPathComponent())
-        } else { view.load(URLRequest(url: url)) }
+            webNavigation = view.loadFileURL(file, allowingReadAccessTo: fileReadAccessRoot ?? file.deletingLastPathComponent())
+        } else {
+            webNavigation = view.load(URLRequest(url: address))
+        }
     }
     private func showFileError(loadFailed: Bool = true) {
         if loadFailed { fileState.loadFailed() }
         let errorView = fileError ?? FilePanelErrorView(frame: bounds)
         if fileError == nil { addSubview(errorView); fileError = errorView }
-        errorView.apply(fileState); web?.stopLoading(); web?.navigationDelegate = nil
-        web?.removeFromSuperview(); web = nil; document?.removeFromSuperview(); document = nil
+        errorView.apply(fileState); web?.navigationDelegate = nil; web?.stopLoading()
+        web?.removeFromSuperview(); web = nil; webNavigation = nil; document?.removeFromSuperview(); document = nil
         spinner.stopAnimation(nil); setDormantAppearance(false); errorView.isHidden = false; needsLayout = true
+    }
+    private func showWebError(_ failure: WebFailure) {
+        web?.isHidden = true
+        spinner.stopAnimation(nil)
+        setDormantAppearance(false)
+        let errorView = webError ?? WebPanelErrorView(frame: bounds)
+        if webError == nil {
+            errorView.retry = { [weak self] in self?.retryFailedWebContent() }
+            addSubview(errorView, positioned: .below, relativeTo: editBlur)
+            webError = errorView
+        }
+        errorView.show(processTerminated: failure.processTerminated, canRetry: !browser.hasOpenWindows)
+    }
+    private func retryFailedWebContent() {
+        guard webFailure != nil, !browser.hasOpenWindows else { return }
+        discardCurrentWebView()
+        webFailure = nil
+        triedAutomaticWebRecovery = false
+        nextWebURL = webLaunchURL
+        webError?.retryButton.isEnabled = false
+        if let activateForWebRetry { activateForWebRetry() } else { wake() }
+    }
+    @discardableResult
+    private func recoverWebProcessIfVisible() -> Bool {
+        guard case .processTerminated(recoverOnShow: true) = webFailure,
+              visibility.alpha > 0, window != nil, !sleeping, !browser.hasOpenWindows else { return false }
+        triedAutomaticWebRecovery = true
+        discardCurrentWebView()
+        webFailure = nil
+        startWebContent(at: webLaunchURL)
+        return true
     }
     func reloadContent() {
         if let widgetPanel { widgetPanel.reload(); return }
@@ -499,36 +567,41 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
             }
             return
         }
+        if webFailure != nil { retryFailedWebContent(); return }
         browser.closeAll()
-        if let web { discard(web) }; web = nil
+        discardCurrentWebView()
+        triedAutomaticWebRecovery = false
         document?.removeFromSuperview(); document = nil; wake()
     }
     /// Frees the web page while the overlay is hidden. No snapshot: hidden windows do not render one, and the
     /// next show reloads the page anyway. Logins in progress (open popups) are kept.
     func releaseWeb() {
-        guard let view = web, !browser.hasOpenWindows else { return }
-        epoch += 1; sleeping = false; web = nil
-        spinner.stopAnimation(nil)
-        discard(view)
+        guard !browser.hasOpenWindows else { return }
+        discardCurrentWebView()
     }
     /// For a panel that is deleted, replaced or evicted: closes its popups and frees its web page.
     func discardWeb() {
         browser.closeAll()
-        guard let view = web else { return }
-        epoch += 1; sleeping = false; web = nil
-        discard(view)
+        discardCurrentWebView()
     }
-    /// Removing a web view is not enough: AppKit can keep one that once had keyboard focus alive (text-selection
-    /// gesture tracking), and with it the page and its content process memory. BlankPageUnloader moves the view
-    /// to a blank page in a fresh process, so WebKit releases the old one.
-    private func discard(_ view: WKWebView) {
-        view.uiDelegate = nil; view.stopLoading()
+    private func discardCurrentWebView() {
+        guard let view = web else { return }
+        epoch += 1; sleeping = false; web = nil; webNavigation = nil
+        spinner.stopAnimation(nil)
+        view.uiDelegate = nil; view.navigationDelegate = nil; view.stopLoading()
         if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
-        BlankPageUnloader.unload(view)
+        if webFailure?.processTerminated == true {
+            view.removeFromSuperview()
+        } else {
+            // AppKit can keep a focused WebView alive for text selection after it leaves the panel.
+            // An unrelated blank page frees its old renderer even while that view is retained.
+            BlankPageUnloader.unload(view)
+        }
     }
     func sleep() {
         // Do not evict the opener while a login flow still uses window.opener.
         guard !browser.hasOpenWindows else { return }
+        if webFailure != nil { discardCurrentWebView(); return }
         if fileState.source == .unreadable { return }
         if let document {
             if let memo = document as? NativeNotePanel, notes?.save(memo.note) == false { return }
@@ -544,11 +617,10 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         guard !sleeping else { return }
         guard let view = web else { setDormantAppearance(true); return }
         sleeping = true; epoch += 1; let token = epoch
-        view.takeSnapshot(with: nil) { [weak self, weak view] picture, _ in
+        view.takeSnapshot(with: nil) { [weak self] picture, _ in
             guard let self, self.epoch == token, self.sleeping else { return }
             self.image.image = picture; self.setDormantAppearance(true)
-            if let view { self.discard(view) }; self.web = nil
-            self.spinner.stopAnimation(nil)
+            self.discardCurrentWebView()
             self.didSleep?()
         }
     }
@@ -562,12 +634,17 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         setDormantAppearance(true)
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard webView === web else { decisionHandler(.cancel); return }
         if browser.openActivatedLink(action, in: webView) {
             decisionHandler(.cancel)
             return
         }
         if action.targetFrame?.isMainFrame == true, let url = action.request.url {
             webView.customUserAgent = webUserAgent(for: url)
+            lastMainFrameRequestIsSafe = action.request.httpMethod == "GET"
+                && action.navigationType != .formSubmitted && action.navigationType != .formResubmitted
+                && WebPanelPolicy.allowsAutomaticRecovery(from: webLaunchURL, to: url)
+            if !lastMainFrameRequestIsSafe { navigationIncludesUnsafeRequest = true }
         }
         decisionHandler(.allow)
     }
@@ -578,7 +655,14 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         if DefaultBrowser.supports(url) { browser.openWebLink(url) }
         else { NSWorkspace.shared.open(url) }
     }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === web, webFailure == nil else { return }
+        webNavigation = navigation
+    }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web, webFailure == nil, navigation === webNavigation else { return }
+        webNavigation = nil
+        navigationIncludesUnsafeRequest = !lastMainFrameRequestIsSafe
         spinner.stopAnimation(nil)
         if !url.isFileURL, let current = webView.url, ["http", "https"].contains(current.scheme ?? "") {
             let saved = WebPanelPolicy.savedURL(current, previous: url)
@@ -589,10 +673,41 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
             webView.evaluateJavaScript(CalendarWebNavigation.today, completionHandler: nil)
         }
     }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { spinner.stopAnimation(nil); if url.isFileURL && (error as NSError).code != NSURLErrorCancelled { showFileError() } }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { spinner.stopAnimation(nil); if url.isFileURL && (error as NSError).code != NSURLErrorCancelled { showFileError() } }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        webNavigationFailed(in: webView, navigation: navigation, error: error)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        webNavigationFailed(in: webView, navigation: navigation, error: error)
+    }
+    private func webNavigationFailed(in webView: WKWebView, navigation: WKNavigation?, error: Error) {
+        guard webView === web, webFailure == nil, let navigation, navigation === webNavigation else { return }
+        let error = error as NSError
+        if error.domain == WKError.errorDomain && error.code == WKError.Code.webContentProcessTerminated.rawValue {
+            webViewWebContentProcessDidTerminate(webView)
+            return
+        }
+        webNavigation = nil
+        spinner.stopAnimation(nil)
+        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
+        if url.isFileURL {
+            showFileError()
+        } else {
+            let failure = WebFailure.navigation
+            webFailure = failure
+            showWebError(failure)
+        }
+    }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if url.isFileURL { showFileError() }
+        guard webView === web, webFailure?.processTerminated != true else { return }
+        if url.isFileURL { showFileError(); return }
+        webNavigation = nil
+        epoch += 1; sleeping = false
+        let canRecover = webFailure == nil && !triedAutomaticWebRecovery && !browser.hasOpenWindows
+            && !navigationIncludesUnsafeRequest && lastMainFrameRequestIsSafe
+            && WebPanelPolicy.allowsAutomaticRecovery(from: webLaunchURL, to: webView.url ?? webLaunchURL)
+        let failure = WebFailure.processTerminated(recoverOnShow: canRecover)
+        webFailure = failure
+        if !recoverWebProcessIfVisible() { showWebError(failure) }
     }
     private func showMenu() { showSettings() }
 
@@ -1519,6 +1634,7 @@ final class OverlayController {
         } else { view.canEditContent = documentStorage.noteURL(for: record.url) != nil }
         view.frame = record.placement.restore(screen: root.bounds.size)
         view.touched = { [weak self] in self?.touch(record.id) }
+        view.activateForWebRetry = { [weak self] in self?.touch(record.id, allowInteractivePeek: true) }
         view.changed = { [weak self] in self?.saveFrames(moving: record.id) }
         view.didOpenWebLink = { [weak self] in self?.onDismiss?() }
         view.didSleep = { [weak self] in self?.reconcile() }
@@ -1644,8 +1760,9 @@ final class OverlayController {
             if view.web != nil || views.values.filter({ $0.web != nil }).count < PanelPool.liveLimit { view.wake() }
         }
     }
-    func touch(_ id: UUID) {
-        guard state == .pinned, let view = views[id] else { return }
+    func touch(_ id: UUID, allowInteractivePeek: Bool = false) {
+        guard state == .pinned || (allowInteractivePeek && state == .peek && store.peekAllowsInteraction),
+              let view = views[id] else { return }
         stackPanel(view); pool.view(id); reconcile()
         layoutChrome()
         if editing, let index = records.firstIndex(where: { $0.id == id }) {
