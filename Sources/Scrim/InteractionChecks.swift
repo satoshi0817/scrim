@@ -1062,7 +1062,104 @@ func showInteractionReview(fixture: URL) -> OverlayController {
 }
 
 
+private func verifyOverlayShortcutPaging() throws {
+    struct Permission: GesturePermissionChecking {
+        func isGranted() -> Bool { true }
+    }
+    final class Tap: GestureEventTap {
+        private var receive: ((CGEventType, CGEvent) -> Void)?
+        var healthy: Bool { receive != nil }
+        func connect(receive: @escaping (CGEventType, CGEvent) -> Void, disabled: @escaping () -> Void) {
+            self.receive = receive
+        }
+        func disconnect() { receive = nil }
+        func send(_ type: CGEventType, flags: CGEventFlags = [], at time: TimeInterval) throws {
+            let event = try CGEvent(source: nil).unwrap("Gesture event")
+            event.flags = flags
+            event.timestamp = UInt64((time * 1_000_000_000).rounded())
+            receive?(type, event)
+        }
+    }
+    let store = SettingsStore(storage: MemorySettingsStorage())
+    store.gesture.command = .right
+    let tap = Tap()
+    let gesture = DoublePressInput(permission: Permission(), eventTap: tap, independentApp: { true }, secureInput: { false })
+    let delegate = AppDelegate(store: store, gestureInput: gesture)
+    let overlay = OverlayController(store: store, websiteDataStore: .nonPersistent())
+    delegate.overlay = overlay
+    delegate.settings = SettingsController(store: store, permissionState: { false }, loginService: FakeLoginItemService())
+    delegate.connectOverlayInputs()
+    gesture.start(settings: store.gesture, installTimer: false)
+    defer { overlay.show(.hidden, immediately: true) }
+    func hotkey(_ down: Bool) { delegate.input.edge(down, source: .carbon) }
+    func pressHotkey() { hotkey(true); hotkey(false) }
+    let right = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | ModifierSide.rightCommand.mask)
+    func beginDoublePress(at time: TimeInterval) throws {
+        try tap.send(.flagsChanged, flags: right, at: time)
+        try tap.send(.flagsChanged, at: time + 0.1)
+        try tap.send(.flagsChanged, flags: right, at: time + 0.2)
+    }
+    func doublePress(at time: TimeInterval) throws {
+        try beginDoublePress(at: time)
+        try tap.send(.flagsChanged, at: time + 0.3)
+    }
+    func escape(at time: TimeInterval) throws {
+        let event = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: time,
+                                       windowNumber: overlay.panel.windowNumber, context: nil, characters: "\u{1b}",
+                                       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53).unwrap("Escape event")
+        NSApp.sendEvent(event)
+    }
+
+    _ = store.appendPage()
+    _ = store.appendPage()
+    pressHotkey()
+    try check(overlay.state == .pinned && store.currentPage == 0, "The shortcut must open the current page")
+    hotkey(true); hotkey(true)
+    try check(overlay.state == .pinned && store.currentPage == 0, "Key-down and repeats must wait for release")
+    hotkey(false); hotkey(false)
+    try check(store.currentPage == 1, "Releasing the hotkey must advance exactly once")
+    try beginDoublePress(at: 1)
+    try check(overlay.state == .pinned && store.currentPage == 1, "A partial sequence must leave the current page visible")
+    try tap.send(.keyDown, at: 1.25)
+    try tap.send(.flagsChanged, at: 1.3)
+    try check(overlay.state == .pinned && store.currentPage == 1, "An unrelated key must cancel the sequence without paging or dismissing")
+    try doublePress(at: 2)
+    try check(store.currentPage == 2, "A complete sequence must advance exactly one page")
+    pressHotkey()
+    try check(store.currentPage == 0, "The shortcut must wrap from the last page to the first")
+    for (time, page) in [(3.0, 1), (4.0, 2), (5.0, 0)] {
+        try doublePress(at: time)
+        try check(overlay.state == .pinned && store.currentPage == page, "The configured sequence must also wrap")
+    }
+    try doublePress(at: 6)
+    hotkey(true)
+    try escape(at: 7)
+    try check(overlay.state == .pinned, "The first Escape must leave a double-Escape overlay open")
+    try escape(at: 7.1)
+    hotkey(false)
+    try check(overlay.state == .hidden && store.currentPage == 1, "Escape must dismiss and cancel a pending shortcut")
+    try doublePress(at: 8)
+    try check(overlay.state == .pinned && store.currentPage == 1, "Reopening with the sequence must restore the last page")
+    overlay.root.dismiss?()
+    try check(overlay.state == .hidden, "The backdrop must dismiss the overlay")
+    pressHotkey()
+    try check(overlay.state == .pinned && store.currentPage == 1, "Backdrop dismissal must allow reopening on the last page")
+    store.doubleEscapeToDismiss = false
+    try escape(at: 9)
+    try check(overlay.state == .hidden, "Single Escape must still dismiss when configured")
+
+    store.removePage(2)
+    store.removePage(1)
+    pressHotkey()
+    pressHotkey()
+    try check(overlay.state == .pinned && store.currentPage == 0, "The hotkey must leave a single page open")
+    try doublePress(at: 10)
+    try check(overlay.state == .pinned && store.currentPage == 0, "The sequence must leave a single page open")
+    print("PASS: shortcut and configured double-press paging, wrap, repeats and cancellation, Escape, backdrop, reopening, single page")
+}
+
 func verifyPanelBehavior() throws {
+    try verifyOverlayShortcutPaging()
     let storage = MemorySettingsStorage()
     let store = SettingsStore(storage: storage)
     let transient = URL(string: "https://calendar.notion.com/auth?code=synthetic-only")!

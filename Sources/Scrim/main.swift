@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var overlay: OverlayController!
     var settings: SettingsController!
     let input = InputController()
-    let gestureInput = DoublePressInput()
+    let gestureInput: DoublePressInput
     private var gestureItem: NSMenuItem!
     var machine = HoldTapStateMachine()
     var item: NSStatusItem!
@@ -31,7 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var diagnostics = Diagnostics()
     var began: Double?
     #endif
-    init(store: SettingsStore) { self.store = store }
+    init(store: SettingsStore, gestureInput: DoublePressInput = DoublePressInput()) {
+        self.store = store; self.gestureInput = gestureInput
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         ReleaseUpdater.shared.start()
         SettingsController.applyAppearance(store.appearanceMode)
@@ -53,30 +55,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetingBadge = MeetingNotchBadge(store: store)
         overlay.isSettingsKey = { [weak self] in self?.settings.window.isKeyWindow ?? false }
         overlay.onOpenSettings = { [weak self] in self?.openSettings() }
-        overlay.onDismiss = { [weak self] in self?.gestureInput.cancelPendingGesture(); self?.machine.dismiss(); self?.apply() }
+        connectOverlayInputs()
         settings.registerShortcut = { [unowned self] candidate in self.input.registerReplacement(candidate) }
         settings.recordingBegan = { [weak self] in self?.gestureInput.stop() }
         settings.recordingCancelled = { [weak self] in self?.input.restoreActiveRegistrationFeedback(); if let self { self.gestureInput.start(settings: self.store.gesture, allowsPeekInteraction: self.store.peekAllowsInteraction) } }
         settings.shortcutCommitted = { [weak self] in guard let self else { return }; self.gestureInput.start(settings: self.store.gesture, allowsPeekInteraction: self.store.peekAllowsInteraction); self.refreshEntry() }
         settings.dockChanged = { [weak self] in self?.applyDockPolicy() }
         settings.changed = { [weak self] in guard let self else { return }; if self.settings.embeddedWindow == nil { self.machine.dismiss() }; self.apply(); self.input.configure(self.store) }
-        input.onEdge = { [weak self] down, fallback in
-            guard let self else { return }
-            if self.settings.recordingPageKeys { return }
-            if self.settings.isRecording {
-                if down && self.store.method == .carbon { self.settings.receiveShortcut(self.store.shortcut) }
-                return
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            if down { self.machine.press(at: now, toggle: fallback) }
-            else if fallback { if self.machine.state == .peek { self.machine.fallback() } }
-            else { self.machine.release(at: now) }
-            #if DEBUG || TRIAL_DIAGNOSTICS
-            if down { self.began = now; self.diagnostics.deltaMS = nil; self.diagnostics.release = "none" }
-            else { self.diagnostics.deltaMS = self.began.map { (now-$0)*1000 }; self.diagnostics.heldMS = self.diagnostics.deltaMS ?? 0; self.diagnostics.release = self.input.diagnosticSource; self.began = nil }
-            #endif
-            self.apply()
-        }
         #if DEBUG || TRIAL_DIAGNOSTICS
         settings.diagnosticText = { [weak self] in
             guard let self else { return Diagnostics().text }
@@ -100,20 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.settings.registrationStatus = status
             self.refreshEntry()
         }
-        gestureInput.onEffect = { [weak self] effect in
-            guard let self, !self.settings.recordingAnyKeys else { return }
-            switch effect {
-            case .none: return
-            case .peek:
-                if self.machine.state != .pinned { self.overlay.show(.peek) }
-            case .pin:
-                if self.machine.state == .pinned { self.machine.dismiss() }
-                else { self.machine.pin() }
-                self.apply()
-            case .hide: self.machine.dismiss(); self.apply()
-            case .hideImmediately: self.machine.dismiss(); self.overlay.show(.hidden, immediately: true)
-            }
-        }
         gestureInput.onStatus = { [weak self] in self?.refreshEntry(); self?.settings.refresh() }
         settings.gestureChanged = { [weak self] in guard let self else { return }; self.gestureInput.start(settings: self.store.gesture, allowsPeekInteraction: self.store.peekAllowsInteraction); self.refreshEntry() }
         settings.gestureAvailable = { [weak self] in self?.gestureInput.available ?? false }
@@ -130,6 +101,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if !self.receivedLaunchFiles {
                 if firstRun || self.input.registrationStatus.message != nil { self.openSettings() }
                 if firstRun { self.settings.firstRunGuidance() }
+            }
+        }
+    }
+    func connectOverlayInputs() {
+        overlay.onDismiss = { [weak self] in
+            guard let self else { return }
+            self.gestureInput.cancelPendingGesture()
+            self.machine.dismiss()
+            self.apply()
+        }
+        input.onEdge = { [weak self] down, fallback in
+            guard let self else { return }
+            if self.settings.recordingPageKeys { return }
+            if self.settings.isRecording {
+                if down && self.store.method == .carbon { self.settings.receiveShortcut(self.store.shortcut) }
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let before = self.machine.state
+            var advance = false
+            if down { self.machine.press(at: now, toggle: fallback) }
+            else if fallback { if self.machine.state == .peek { self.machine.fallback() } }
+            else { advance = self.machine.release(at: now) }
+            #if DEBUG || TRIAL_DIAGNOSTICS
+            if down { self.began = now; self.diagnostics.deltaMS = nil; self.diagnostics.release = "none" }
+            else { self.diagnostics.deltaMS = self.began.map { (now-$0)*1000 }; self.diagnostics.heldMS = self.diagnostics.deltaMS ?? 0; self.diagnostics.release = self.input.diagnosticSource; self.began = nil }
+            #endif
+            if advance { self.overlay.advancePage() }
+            else if self.machine.state != before { self.apply() }
+        }
+        gestureInput.onEffect = { [weak self] effect in
+            guard let self, !self.settings.recordingAnyKeys else { return }
+            switch effect {
+            case .none: return
+            case .peek:
+                if self.machine.state != .pinned { self.overlay.show(.peek) }
+            case .pin:
+                if self.machine.state == .pinned { self.overlay.advancePage() }
+                else { self.machine.pin(); self.apply() }
+            case .hide, .hideImmediately:
+                // Only dismiss the temporary overlay shown by an unfinished or held gesture.
+                guard self.machine.state == .hidden, self.overlay.state == .peek else { return }
+                self.machine.dismiss()
+                self.overlay.show(.hidden, immediately: effect == .hideImmediately)
             }
         }
     }

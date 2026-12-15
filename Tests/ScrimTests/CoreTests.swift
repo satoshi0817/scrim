@@ -37,13 +37,11 @@ final class CoreTests: XCTestCase {
             m.release(at: duration); XCTAssertEqual(m.state, expected)
         }
     }
-    func testPinnedCloseAndDismissal() {
-        for close in 0..<3 {
-            var m = HoldTapStateMachine(); m.press(at: 0); m.release(at: 0.1)
-            XCTAssertFalse(m.state.ignoresMouse); XCTAssertTrue(m.state.needsKey)
-            if close == 0 { m.press(at: 1); m.release(at: 1.1) } else { m.dismiss() } // Esc and backdrop use dismiss.
-            XCTAssertEqual(m.state, .hidden)
-        }
+    func testDismissalCancelsPendingShortcut() {
+        var m = HoldTapStateMachine(); m.press(at: 0)
+        XCTAssertFalse(m.release(at: 0.1)); XCTAssertEqual(m.state, .pinned)
+        m.press(at: 1); m.dismiss()
+        XCTAssertFalse(m.release(at: 1.1)); XCTAssertEqual(m.state, .hidden)
     }
     func testToggleAndMissingReleaseFallback() {
         var m = HoldTapStateMachine(); m.press(at: 0, toggle: true); XCTAssertEqual(m.state, .pinned)
@@ -307,9 +305,12 @@ final class CoreTests: XCTestCase {
     func testTapExactlyQuarterSecondIsHold() {
         var m = HoldTapStateMachine(); m.press(at: 0); m.release(at: 0.25); XCTAssertEqual(m.state, .hidden)
     }
-    func testSecondTapWhilePinnedCloses() {
+    func testShortcutReleaseWhilePinnedAdvancesOnce() {
         var m = HoldTapStateMachine(); m.press(at: 0); m.release(at: 0.1); XCTAssertEqual(m.state, .pinned)
-        m.press(at: 1); m.release(at: 1.1); XCTAssertEqual(m.state, .hidden)
+        m.press(at: 1); XCTAssertEqual(m.state, .pinned)
+        m.press(at: 1.5)
+        XCTAssertTrue(m.release(at: 2)); XCTAssertEqual(m.state, .pinned)
+        XCTAssertFalse(m.release(at: 2.1))
     }
     func testEscapeDismissesPinnedOverlay() {
         var m = HoldTapStateMachine(); m.press(at: 0); m.release(at: 0.1); m.dismiss(); XCTAssertEqual(m.state, .hidden)

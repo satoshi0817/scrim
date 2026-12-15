@@ -28,22 +28,24 @@ public struct HoldTapStateMachine {
     public static let threshold = 0.25
     public private(set) var state: OverlayState = .hidden
     private var began: Double?
-    private var closing = false
     public init() {}
     public mutating func press(at time: Double, toggle: Bool = false) {
         guard began == nil else { return }
-        closing = state == .pinned
-        if toggle { state = closing ? .hidden : .pinned; return }
-        began = time; state = closing ? .hidden : .peek
+        if toggle { state = state == .pinned ? .hidden : .pinned; return }
+        began = time
+        if state != .pinned { state = .peek }
     }
-    public mutating func release(at time: Double) {
-        guard let start = began else { return }
-        state = !closing && time >= start && time-start < Self.threshold ? .pinned : .hidden
+    /// Returns true when the shortcut is released while the overlay was already pinned.
+    @discardableResult public mutating func release(at time: Double) -> Bool {
+        guard let start = began else { return false }
         began = nil
+        if state == .pinned { return true }
+        state = time >= start && time-start < Self.threshold ? .pinned : .hidden
+        return false
     }
     public mutating func dismiss() { state = .hidden; began = nil }
     public mutating func fallback() { began = nil; state = .pinned }
-    public mutating func pin() { began = nil; closing = false; state = .pinned }
+    public mutating func pin() { began = nil; state = .pinned }
 }
 public enum ModifierSide: String, Codable, CaseIterable {
     case leftCommand, rightCommand, leftOption, rightOption, leftControl, rightControl, leftShift, rightShift

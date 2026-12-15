@@ -88,7 +88,7 @@ final class InputController {
         activeRegistrationStatus = .success; registrationStatus = .success; return .success
     }
     func edge(_ next: Bool, source: InputOrigin) {
-        // In toggle mode each physical press is independent; releases only reset the latch.
+        // Ignore auto-repeat so each physical press delivers one pair of edges.
         guard next != down else { return }
         down = next
         #if DEBUG || TRIAL_DIAGNOSTICS

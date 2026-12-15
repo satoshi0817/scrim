@@ -162,7 +162,7 @@ struct NativeSettingsForm: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } header: { Text("呼び出し") } footer: {
-                Text("押している間はのぞき見、短く押して離すと固定します。Esc・背景のクリック・同じショートカットで閉じます。")
+                Text("押している間はのぞき見、短く押して離すと固定します。固定表示中にもう一度押して離すと次のページに進みます。Esc・背景のクリックで閉じます。")
             }
 
             Section {
@@ -188,7 +188,7 @@ struct NativeSettingsForm: View {
                     }
                 }
             } header: { Text("ダブルプレス") } footer: {
-                Text("2回目を押している間はのぞき見、短く2回押すと固定表示を開閉します。入力監視が未許可でも \(store.shortcut.displayString) を使えます。")
+                Text("短く2回押すと固定表示になり、固定表示中は次のページに進みます。のぞき見するには2回目を押したままにします。入力監視が未許可でも \(store.shortcut.displayString) を使えます。")
             }
             .toggleStyle(.switch)
             .disabled(controller.isRecording)
