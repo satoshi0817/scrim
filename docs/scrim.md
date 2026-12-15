@@ -191,6 +191,7 @@ rtk proxy zsh scripts/build-scrim.sh --trial
 ```
 
 アプリは `build/Scrim.app`。`SIGNING_IDENTITY` がなければ Keychain の Apple Development 証明書で署名します。安定した証明書がない場合はビルドを止め、ad-hoc 署名への自動フォールバックはしません。更新には同じ証明書を使ってください。
+配布時は Developer ID で署名してApple公証とチケット添付を終えた後、`scripts/package-scrim-release.sh` を実行します。ZIPからmacOSの拡張メタデータを除き、展開後の署名・公証チケット・Gatekeeperを検証してチェックサムを作ります。macOS 27.2.1では、拡張メタデータを含む以前のZIPは「破損」と表示され、除いたZIPは起動できました。
 旧 `build-sheerpane.sh` は新スクリプトへ転送します。
 `swift test` には XCTest を含む Xcode が必要です。この Mac の Command Line Tools のみでは実行できません。
 
