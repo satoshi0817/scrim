@@ -1,4 +1,5 @@
 import AppKit
+import ScrimCore
 import WebKit
 
 /// Keep WebKit's supplied configuration: it carries the opener, process pool,
@@ -22,8 +23,7 @@ final class BrowserWindows: NSObject, WKUIDelegate, NSWindowDelegate, WKNavigati
         })();
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient)
 
-    // Let WebKit follow a clicked href even when a site's router handles clicks itself.
-    // The navigation delegate then receives the same link activation as on a plain HTML page.
+    // Let WebKit follow links destined for the default browser even if a site's router handles clicks.
     private static let panelLinkClicks = WKUserScript(source: """
         window.addEventListener('click', event => {
             if (!event.isTrusted || event.defaultPrevented || event.button !== 0) return;
@@ -32,6 +32,7 @@ final class BrowserWindows: NSObject, WKUIDelegate, NSWindowDelegate, WKNavigati
             if (!(link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) ||
                 link.hasAttribute('download') || !['http:', 'https:'].includes(link.protocol)) return;
             if (link.href.split('#', 1)[0] === location.href.split('#', 1)[0]) return;
+            \(SlackWebNavigation.keepsLinkInPanel)
             event.stopImmediatePropagation();
         }, true);
         """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
@@ -60,6 +61,11 @@ final class BrowserWindows: NSObject, WKUIDelegate, NSWindowDelegate, WKNavigati
            url.absoluteString.prefix(while: { $0 != "#" }) == current.absoluteString.prefix(while: { $0 != "#" }) {
             return false
         }
+        if action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
+           let source = action.sourceFrame.request.url,
+           WebPanelPolicy.isSlackWeb(source), WebPanelPolicy.isSlackWeb(url) {
+            return false
+        }
         openWebLink(url)
         return true
     }
@@ -72,6 +78,7 @@ final class BrowserWindows: NSObject, WKUIDelegate, NSWindowDelegate, WKNavigati
         content.addUserScript(Self.scrollStyle)
         configuration.userContentController = content
         let popup = WKWebView(frame: .zero, configuration: configuration)
+        if let url = navigationAction.request.url { popup.customUserAgent = SlackWebNavigation.userAgent(for: url) }
         popup.uiDelegate = self; popup.navigationDelegate = self
         popup.allowsBackForwardNavigationGestures = true
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
@@ -92,6 +99,13 @@ final class BrowserWindows: NSObject, WKUIDelegate, NSWindowDelegate, WKNavigati
         if visible { window.makeKeyAndOrderFront(nil) }
         // WebKit performs the original navigation, including POST bodies.
         return popup
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame?.isMainFrame == true, let url = action.request.url {
+            webView.customUserAgent = SlackWebNavigation.userAgent(for: url)
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

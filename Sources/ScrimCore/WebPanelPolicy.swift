@@ -1,6 +1,47 @@
 import Foundation
 
 public enum WebPanelPolicy {
+    public static let slackDomain = "slack.com"
+
+    public static func isSlackWeb(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
+        return host == slackDomain || host.hasSuffix("." + slackDomain)
+    }
+
+    public static func allowsAutomaticRecovery(from launchURL: URL, to pageURL: URL) -> Bool {
+        guard isRecoverableAddress(launchURL), isRecoverableAddress(pageURL) else { return false }
+        if isSlackWeb(launchURL), isSlackWeb(pageURL) { return true }
+        return launchURL.scheme?.lowercased() == pageURL.scheme?.lowercased()
+            && launchURL.host?.lowercased() == pageURL.host?.lowercased()
+            && effectivePort(launchURL) == effectivePort(pageURL)
+    }
+
+    private static func effectivePort(_ url: URL) -> Int {
+        url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+    }
+
+    private static let authenticationRoutes = [
+        "auth", "authenticate", "authorization", "authorize", "callback", "login", "log-in", "logout", "log-out",
+        "oauth", "oauth2", "openid", "saml", "signin", "sign-in", "signout", "sign-out", "sso", "workspace-signin"
+    ]
+    private static let authenticationParameters = [
+        "access_token", "auth", "client_id", "code", "code_challenge", "id_token", "oauth_token", "redirect_uri",
+        "refresh_token", "response_type", "samlrequest", "samlresponse", "state", "ticket", "token"
+    ]
+
+    private static func isRecoverableAddress(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return false }
+        let labels = host.split(separator: ".").dropLast(2)
+        let routes = (parts.path + "/" + (parts.fragment ?? "")).lowercased().split(whereSeparator: { "/?#".contains($0) })
+        return !labels.contains(where: { authenticationRoutes.contains(String($0)) })
+            && !routes.contains(where: { authenticationRoutes.contains(String($0)) })
+            && !(parts.fragment?.contains("=") ?? false)
+            && !(parts.queryItems?.contains(where: { authenticationParameters.contains($0.name.lowercased()) }) ?? false)
+    }
+
     /// Standard Notion "Copy link to view" URLs identify the selected view with v.
     public static func notionViewURL(_ input: String) -> URL? {
         guard var parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -27,6 +68,8 @@ public enum WebPanelPolicy {
     public static func savedURL(_ navigated: URL, previous: URL) -> URL {
         if notionViewURL(previous.absoluteString) != nil { return previous }
         if isNotionCalendar(previous) { return launchURL(previous) }
+        // Slack may detour through sign-in before returning to the workspace or channel.
+        if isSlackWeb(previous) { return previous }
         let parts = URLComponents(url: navigated, resolvingAgainstBaseURL: false)
         let transient = ["code", "access_token", "id_token", "refresh_token"]
         if parts?.queryItems?.contains(where: { transient.contains($0.name.lowercased()) }) == true { return launchURL(previous) }
