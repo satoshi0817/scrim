@@ -319,10 +319,46 @@ public final class SettingsStore {
     }
     /// Panel content is shared by every display, so this is the same for all of them.
     public func panelsAcrossPages() -> [PanelRecord] {
-        (0..<pageCount).flatMap { index -> [PanelRecord] in read(pageKey("panels", page: index), fallback: []) }
+        let shared = sharedPagePanels
+        let sharedIDs = Set(shared.map(\.id))
+        return shared + (0..<pageCount).flatMap { localPanels(on: $0, excluding: sharedIDs) }
     }
 
-    public var panels: [PanelRecord] { get { read(pageKey("panels"), fallback: []) } set { write(newValue, pageKey("panels")) } }
+    public var sharedPagePanels: [PanelRecord] {
+        get { read("sharedPagePanels", fallback: []) }
+        set { write(newValue, "sharedPagePanels") }
+    }
+    public var panels: [PanelRecord] {
+        get { localPanels(on: currentPage, excluding: Set(sharedPagePanels.map(\.id))) }
+        set { write(newValue, pageKey("panels")) }
+    }
+    private func localPanels(on page: Int, excluding sharedIDs: Set<UUID>) -> [PanelRecord] {
+        let records: [PanelRecord] = read(pageKey("panels", page: page), fallback: [])
+        return records.filter { !sharedIDs.contains($0.id) }
+    }
+    /// Changes scope without changing the panel's ID or the document it points to.
+    @discardableResult public func setPanelSharedAcrossPages(_ panel: PanelRecord, shared: Bool) -> Bool {
+        var common = sharedPagePanels
+        var local = panels
+        if shared {
+            let commonIDs = Set(common.map(\.id))
+            guard local.contains(where: { $0.id == panel.id }), (0..<pageCount).allSatisfy({ page in
+                page == currentPage || localPanels(on: page, excluding: commonIDs).count + common.count < PanelPool.maximum
+            }) else { return false }
+            // Save the new owner before clearing the old entry. Reads prefer the shared owner.
+            common.append(panel)
+            sharedPagePanels = common
+            local.removeAll { $0.id == panel.id }
+            panels = local
+        } else {
+            guard common.contains(where: { $0.id == panel.id }) else { return false }
+            local.append(panel)
+            panels = local
+            common.removeAll { $0.id == panel.id }
+            sharedPagePanels = common
+        }
+        return true
+    }
     /// Raw flag. Use `setSameLayoutOnAllDisplays(_:)` to switch modes and carry the arrangement over.
     public var sameLayoutOnAllDisplays: Bool { get { read("sameLayoutOnAllDisplays", fallback: true) } set { write(newValue, "sameLayoutOnAllDisplays") } }
     /// Display keys where the overlay never opens. Displays not listed (including new ones) are enabled.

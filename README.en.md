@@ -8,11 +8,13 @@ Scrim is a macOS menu bar app that overlays your calendar, clocks, and web pages
 
 1. Launch Scrim and select **レイアウトを編集…** (Edit Layout) from its menu bar menu.
 2. Choose **パネルを追加** (Add Panel), then click a card or drag it directly from the gallery onto the canvas. New panels start two columns wide and one row high. Nearby panels move or shrink during the drag to show where the new panel will fit. Drag an edge to resize and release to snap to the grid. Choose **完了** (Done) to return to normal viewing.
-3. Double-tap Command to open or close the pinned overlay, or hold the second press for a temporary peek. The gesture requires macOS Input Monitoring permission. While pinned, use Command-comma to edit the layout, open settings, or quit Scrim. Command-Shift-E toggles layout editing. Press Escape in viewing mode or switch apps to dismiss Scrim.
+3. Double-tap Command to open the pinned overlay, or hold the second press for a temporary peek. The gesture requires macOS Input Monitoring permission. While pinned, use Command-comma to edit the layout, open settings, or quit Scrim. Command-Shift-E toggles layout editing. Press Escape in viewing mode or switch apps to dismiss Scrim.
 
 In Edit Layout, use the **+** below the canvas to add an empty page. While pinned, press and release the configured shortcut or repeat the configured double-press gesture to advance a page, wrapping from the last page to the first. You can also switch pages with a two-finger horizontal scroll, Option-Command-Left/Right (customize modifiers in Settings → Input), or the dots at the bottom. Scrim remembers each layout and the last selected page.
 
 In Edit Layout, hovering over a panel blurs it (shapes stay visible, text does not) and shows a centered hint to click for the menu or drag to move. Click a panel (or right-click it) to expand its settings into the center of the screen, or drag it to move it. The panel name appears at the top left, and tabs switch between settings and actions. Drag an edge or corner to resize the panel. To remove a panel, choose **パネルを削除** (Remove Panel) there. **完了** (Done) closes it. To remove a whole page, click its number below the canvas, choose the numbered delete action, and confirm. Drag a page number onto another to reorder pages.
+
+To keep a panel such as Upcoming Events visible across pages, click it in Edit Layout and choose **すべてのページに表示** (Show on all pages). Open the **操作** (Actions) tab if the panel has one. Edits to the panel's content, position, or size apply to every page. Choose **このページだけに表示** (Show only on this page) to keep it on the current page, or **全ページからパネルを削除** (Remove from all pages) to remove it.
 
 ### Multiple displays
 

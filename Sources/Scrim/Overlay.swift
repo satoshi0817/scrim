@@ -633,9 +633,13 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
             actions.append(PanelMenuItem(tag: 1, title: title, symbol: "arrow.up.forward.app"))
         }
         actions.append(PanelMenuItem(tag: 2, title: "複製", symbol: "plus.square.on.square"))
+        actions.append(PanelMenuItem(tag: Self.pageScopeAction,
+                                     title: sharedAcrossPages ? "このページだけに表示" : "すべてのページに表示",
+                                     symbol: sharedAcrossPages ? "pin.slash" : "pin"))
         let title = spec?.title ?? (url.isFileURL ? url.lastPathComponent : web?.title ?? url.host ?? "Webパネル")
         let model = PanelMenuModel(title: title, actions: actions,
-                                   remove: PanelMenuItem(tag: 3, title: "パネルを削除", symbol: "trash", destructive: true),
+                                   remove: PanelMenuItem(tag: 3, title: sharedAcrossPages ? "全ページからパネルを削除" : "パネルを削除",
+                                                         symbol: "trash", destructive: true),
                                    clockStyle: spec?.kind == .clock ? widgetPanel?.model.clockStyle : nil,
                                    digitalZones: widgetPanel?.model.digitalZones ?? [])
         model.choose = { [weak self] tag in self?.chooseMenuItem(tag) }
@@ -645,6 +649,9 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         model.close = { [weak self] in self?.dismissSettings?() }
         return model
     }
+    static let pageScopeAction = 28
+    var sharedAcrossPages = false
+
     func chooseMenuItem(_ tag: Int) {
         guard editing, let currentMenu else { return }
         if tag == 20 || tag == 21 {
@@ -763,6 +770,9 @@ final class OverlayController {
     var pool = PanelPool()
     var records: [PanelRecord]
     var views: [UUID: PanelView] = [:]
+    private var sharedPanelIDs: Set<UUID>
+    // Page-local cards can move aside for shared cards during presentation. Keep their saved frames until edited.
+    private var unfittedLocalFrames: [UUID: CGRect] = [:]
     let panel: OverlayPanel
     let root: Backdrop
     private let pill = label("固定中", size: 13)
@@ -923,7 +933,9 @@ final class OverlayController {
         self.websiteDataStore = websiteDataStore
         self.store = store
         usesDoubleEscape = store.doubleEscapeToDismiss
-        records = Array(store.panels.prefix(PanelPool.maximum)).map { record in
+        let shared = store.sharedPagePanels
+        sharedPanelIDs = Set(shared.map(\.id))
+        records = (Array(store.panels.prefix(PanelPool.maximum)) + shared).map { record in
             var clean = record; clean.url = WebPanelPolicy.launchURL(record.url); return clean
         }
         root = Backdrop(frame: NSRect(x: 0, y: 0, width: 1800, height: 1169))
@@ -1146,24 +1158,41 @@ final class OverlayController {
         return true
     }
     private func loadPageLayout(_ layout: DisplayLayout) {
-        let selected = Array(layout.panels.prefix(PanelPool.maximum))
+        let shared = store.sharedPagePanels
+        sharedPanelIDs = Set(shared.map(\.id))
+        let liveShared = pool.entries.filter { sharedPanelIDs.contains($0.id) && views[$0.id]?.web != nil }
+        let local = Array(layout.panels.prefix(PanelPool.maximum))
+        let selected = local + shared
         for id in Array(views.keys) where !selected.contains(where: { $0.id == id }) {
             views.removeValue(forKey: id)?.removeFromSuperview(); pool.remove(id)
         }
         records = selected.map { record in
             var clean = record; clean.url = WebPanelPolicy.launchURL(record.url); return clean
         }
-        let selectedLayout = DisplayLayout(panels: records, referenceSize: layout.referenceSize)
+        let selectedLayout = DisplayLayout(panels: local, referenceSize: layout.referenceSize)
         presentationWasFitted = !store.sameLayoutOnAllDisplays && LayoutFitter.needsFitting(layout: selectedLayout, screen: root.bounds.size)
         for record in records {
             if views[record.id]?.url != record.url { views.removeValue(forKey: record.id)?.removeFromSuperview(); pool.remove(record.id) }
             if views[record.id] == nil { install(record); if WidgetSpec(url: record.url) == nil { pool.add(record.id) } }
             views[record.id]?.setWebDisplayMode(record.webDisplayMode ?? store.webDisplayMode)
+            views[record.id]?.sharedAcrossPages = sharedPanelIDs.contains(record.id)
         }
-        for (record, frame) in zip(records, presentationFrames(layout: DisplayLayout(panels: records, referenceSize: layout.referenceSize), screen: root.bounds.size)) {
-            views[record.id]?.frame = frame
-            if let view = views[record.id] { root.addSubview(view, positioned: .above, relativeTo: nil); view.needsLayout = true }
+        let localFrames = presentationFrames(layout: selectedLayout, screen: root.bounds.size)
+        let sharedLayout = DisplayLayout(panels: shared, referenceSize: root.bounds.size)
+        let sharedFrames = LayoutFitter.relativeFrames(layout: sharedLayout, screen: root.bounds.size)
+        let fitted = PanelPacking(screen: root.bounds.size).fitLocalPanels(localFrames, around: sharedFrames) ?? localFrames
+        unfittedLocalFrames.removeAll()
+        for (i, record) in local.enumerated() where fitted[i] != localFrames[i] {
+            unfittedLocalFrames[record.id] = localFrames[i]
         }
+        for (record, frame) in zip(records, fitted + sharedFrames) {
+            guard let view = views[record.id] else { continue }
+            view.frame = frame
+            if !view.sharedAcrossPages { stackPanel(view) }
+            view.needsLayout = true
+        }
+        // New page-local content must not displace a live shared WebView during paging.
+        for entry in liveShared { pool.view(entry.id) }
         reconcile()
     }
     private struct ParkedCanvas {
@@ -1197,22 +1226,25 @@ final class OverlayController {
 
     private func exchangeWebSessions(for index: Int, layout: DisplayLayout, outgoingIndex: Int) {
         let incoming = parkedCanvases.firstIndex { $0.index == index }.map { parkedCanvases.remove(at: $0) }
-        let live = views.filter { $0.value.web != nil }
+        let outgoing = views.filter { !sharedPanelIDs.contains($0.key) }
+        let live = outgoing.filter { $0.value.web != nil }
         if !live.isEmpty {
             for view in live.values {
                 view.applyVisibility(VisibilityPlan(state: .hidden))
-                view.removeFromSuperview()
             }
             let addresses = live.mapValues { $0.url }
-            parkedCanvases.append(ParkedCanvas(index: outgoingIndex, pool: pool, views: live, addresses: addresses))
+            var localPool = pool
+            for id in sharedPanelIDs { localPool.remove(id) }
+            parkedCanvases.append(ParkedCanvas(index: outgoingIndex, pool: localPool, views: live, addresses: addresses))
             // One parked page keeps back-and-forth switching instant without holding several pages of web processes.
             if parkedCanvases.count > 1 { evict(parkedCanvases.removeFirst()) }
         }
-        for view in views.values where view.superview != nil { view.removeFromSuperview() }
-        views.removeAll()
+        for (id, view) in outgoing { view.removeFromSuperview(); views.removeValue(forKey: id) }
+        let sharedPool = pool.entries.filter { sharedPanelIDs.contains($0.id) }
         pool = incoming?.pool ?? PanelPool()
         let selected = Set(layout.panels.map(\.id))
         for entry in pool.entries where !selected.contains(entry.id) { pool.remove(entry.id) }
+        for entry in sharedPool { pool.add(entry.id) }
         guard let incoming else { return }
         for record in layout.panels {
             guard let view = incoming.views[record.id], incoming.addresses[record.id] == WebPanelPolicy.launchURL(record.url) else { continue }
@@ -1254,7 +1286,9 @@ final class OverlayController {
         }
         loadPageLayout(layout)
         presentedPage = index
-        for view in views.values { view.prepareAgendaPresentation(resetScroll: store.agendaResetsScrollOnOpen) }
+        for (id, view) in views where !sharedPanelIDs.contains(id) {
+            view.prepareAgendaPresentation(resetScroll: store.agendaResetsScrollOnOpen)
+        }
         layoutChrome()
         NotificationCenter.default.post(name: .meetingBadgeChanged, object: nil)
     }
@@ -1288,7 +1322,7 @@ final class OverlayController {
         let index = store.currentPage
         let alert = NSAlert()
         alert.messageText = "ページ " + String(index + 1) + " を削除しますか？"
-        alert.informativeText = "このページに配置したパネルを、すべてのディスプレイのレイアウトから取り除きます。Webページや元のファイルは保持されます。"
+        alert.informativeText = "このページだけに表示しているパネルをレイアウトから取り除きます。全ページに表示するパネルと元のファイルは保持されます。"
         alert.addButton(withTitle: "キャンセル")
         alert.addButton(withTitle: "削除").hasDestructiveAction = true
         alert.beginSheetModal(for: panel) { [weak self] response in
@@ -1445,10 +1479,11 @@ final class OverlayController {
         let packing = PanelPacking(screen: root.bounds.size)
         let snapped = packing.snapped(target)
         if placementPreview?.last == snapped { return snapped }
-        let ids = records.map(\.id).filter { $0 != id }
+        let ids = records.map(\.id).filter { $0 != id && !sharedPanelIDs.contains($0) }
         guard let original = placementPreview?.originals,
               ids.allSatisfy({ original[$0] != nil }),
-              let fit = packing.layout(target: snapped, others: ids.compactMap { original[$0] }) else {
+              let fit = packing.layout(target: snapped, others: ids.compactMap { original[$0] },
+                                       fixed: sharedPanelIDs.filter { $0 != id }.compactMap { original[$0] }) else {
             return placementPreview?.last ?? views[id]?.frame ?? target
         }
         for (other, frame) in zip(ids, fit.others) where views[other]?.frame != frame {
@@ -1459,7 +1494,10 @@ final class OverlayController {
     }
 
     private func install(_ record: PanelRecord) {
-        let view = PanelView(record: record, websiteDataStore: websiteDataStore, fileReadAccessRoot: documentStorage.resourceRoot(for: record.url), weatherProvider: weatherProvider, notes: notes); views[record.id] = view; root.addSubview(view)
+        let view = PanelView(record: record, websiteDataStore: websiteDataStore, fileReadAccessRoot: documentStorage.resourceRoot(for: record.url), weatherProvider: weatherProvider, notes: notes)
+        views[record.id] = view
+        view.sharedAcrossPages = sharedPanelIDs.contains(record.id)
+        stackPanel(view)
         view.browser.hideFromScreenCapture = store.hideFromScreenCapture
         view.setWeatherShowsHourly(store.weatherShowsHourly)
         view.setWebDisplayMode(record.webDisplayMode ?? store.webDisplayMode)
@@ -1470,7 +1508,7 @@ final class OverlayController {
         } else { view.canEditContent = documentStorage.noteURL(for: record.url) != nil }
         view.frame = record.placement.restore(screen: root.bounds.size)
         view.touched = { [weak self] in self?.touch(record.id) }
-        view.changed = { [weak self] in self?.placementPreview = nil; self?.saveFrames() }
+        view.changed = { [weak self] in self?.saveFrames(moving: record.id) }
         view.didOpenWebLink = { [weak self] in self?.onDismiss?() }
         view.didSleep = { [weak self] in self?.reconcile() }
         view.navigated = { [weak self] url in
@@ -1506,8 +1544,62 @@ final class OverlayController {
                 guard case .text(let file) = view.fileState.source else { return }
                 do { self.addNote(try PanelDocumentStorage.readText(at: file)) }
                 catch { NSAlert(error: error).beginSheetModal(for: self.panel) }
-            default: view.discardWeb(); view.removeFromSuperview(); self.views.removeValue(forKey: record.id); PanelActions.close(record.id, records: &self.records, pool: &self.pool); self.persist(); self.layoutChrome()
+            case PanelView.pageScopeAction: self.togglePageScope(of: record.id)
+            case 3:
+                view.discardWeb()
+                view.removeFromSuperview()
+                self.views.removeValue(forKey: record.id)
+                PanelActions.close(record.id, records: &self.records, pool: &self.pool)
+                self.persist()
+                if self.sharedPanelIDs.contains(record.id) { self.reloadCurrentPageLayout() }
+                self.layoutChrome()
+                NotificationCenter.default.post(name: .meetingBadgeChanged, object: nil)
+            default: break
             }
+        }
+    }
+
+    private func togglePageScope(of id: UUID) {
+        guard var record = records.first(where: { $0.id == id }), let view = views[id] else { return }
+        // Pin the visible frame, including a temporary adjustment around a different shared card.
+        record.placement = FractionalFrame(frame: view.frame, screen: root.bounds.size)
+        let shared = !sharedPanelIDs.contains(id)
+        guard store.setPanelSharedAcrossPages(record, shared: shared) else {
+            let alert = NSAlert()
+            alert.messageText = "すべてのページに表示できません"
+            alert.informativeText = "1ページに表示できるのは\(PanelPool.maximum)枚までです。パネルがいっぱいのページで1枚取り除いてから、もう一度お試しください。"
+            alert.addButton(withTitle: "閉じる")
+            alert.beginSheetModal(for: panel)
+            return
+        }
+        // Save display-specific metadata under the new scope, then recalculate the visible arrangement.
+        if shared { sharedPanelIDs.insert(id) } else { sharedPanelIDs.remove(id) }
+        stackPanel(view)
+        unfittedLocalFrames.removeValue(forKey: id)
+        persist()
+        reloadCurrentPageLayout()
+        layoutChrome()
+    }
+
+    private func reloadCurrentPageLayout() {
+        guard let key = activeDisplay else { return }
+        let transient = store.sameLayoutOnAllDisplays ? nil : ephemeralLayouts[ephemeralKey(key)]
+        loadPageLayout(store.layout(for: key, screen: root.bounds.size, transient: transient))
+    }
+
+    private func stackPanel(_ view: PanelView) {
+        if sharedPanelIDs.contains(view.id) {
+            root.addSubview(view, positioned: .above, relativeTo: nil)
+            return
+        }
+        let firstShared = root.subviews.first { subview in
+            guard let card = subview as? PanelView else { return false }
+            return sharedPanelIDs.contains(card.id)
+        }
+        if firstShared == nil {
+            root.addSubview(view, positioned: .above, relativeTo: nil)
+        } else {
+            root.addSubview(view, positioned: .below, relativeTo: firstShared)
         }
     }
     func updateWebPanel(_ id: UUID, url: URL, mode: WebDisplayMode) {
@@ -1543,7 +1635,7 @@ final class OverlayController {
     }
     func touch(_ id: UUID) {
         guard state == .pinned, let view = views[id] else { return }
-        root.addSubview(view, positioned: .above, relativeTo: nil); pool.view(id); reconcile()
+        stackPanel(view); pool.view(id); reconcile()
         layoutChrome()
         if editing, let index = records.firstIndex(where: { $0.id == id }) {
             let record = records.remove(at: index); records.append(record); persist()
@@ -1559,7 +1651,7 @@ final class OverlayController {
         placementPreview = (record.id, originals, nil)
         let placed = previewPlacement(record.id, target: frame)
         views[record.id]?.frame = placed
-        reconcile(); persist(); layoutChrome()
+        reconcile(); saveFrames(moving: record.id); layoutChrome()
     }
     private func addPrompt() {
         guard editing else { return }
@@ -1596,10 +1688,11 @@ final class OverlayController {
         let grid = PanelGrid(screen: root.bounds.size)
         var target = grid.frame(column: 0, row: 0, columns: 2, rows: 1)
         target.origin = CGPoint(x: point.x-target.width/2, y: point.y-target.height/2)
-        let ids = records.map(\.id)
+        let ids = records.map(\.id).filter { !sharedPanelIDs.contains($0) }
         let packing = PanelPacking(screen: root.bounds.size)
         if !ended, drag.marker.frame == packing.snapped(target) { return }
-        guard let fit = packing.layout(target: target, others: ids.compactMap { drag.originals[$0] }) else { clearGalleryDrag(); return }
+        guard let fit = packing.layout(target: target, others: ids.compactMap { drag.originals[$0] },
+                                       fixed: sharedPanelIDs.compactMap { drag.originals[$0] }) else { clearGalleryDrag(); return }
         if ended {
             closeDialog()
             addSource(tag, at: fit.target)
@@ -1742,24 +1835,40 @@ final class OverlayController {
         store.sameLayoutOnAllDisplays ? LayoutFitter.relativeFrames(layout: layout, screen: screen)
                                      : LayoutFitter.frames(layout: layout, screen: screen)
     }
-    private func saveFrames() {
+    private func saveFrames(moving id: UUID) {
         guard editing else { return }
+        if sharedPanelIDs.contains(id) {
+            for (other, frame) in placementPreview?.originals ?? [:]
+            where !sharedPanelIDs.contains(other) && views[other]?.frame != frame && unfittedLocalFrames[other] == nil {
+                unfittedLocalFrames[other] = frame
+            }
+        } else {
+            unfittedLocalFrames.removeAll()
+        }
+        placementPreview = nil
         persist()
     }
     private func displayedLayout() -> DisplayLayout {
         var displayed = records
         for i in displayed.indices {
-            if let view = views[displayed[i].id] { displayed[i].placement = FractionalFrame(frame: galleryDrag?.originals[displayed[i].id] ?? view.frame, screen: root.bounds.size) }
+            let id = displayed[i].id
+            if let view = views[id] {
+                let frame = unfittedLocalFrames[id] ?? galleryDrag?.originals[id] ?? view.frame
+                displayed[i].placement = FractionalFrame(frame: frame, screen: root.bounds.size)
+            }
         }
         return DisplayLayout(panels: displayed, referenceSize: root.bounds.size)
     }
     private func persist() {
         guard let display = activeDisplay else { return }
         guard presentedPage == store.currentPage else { return }
-        let layout = displayedLayout()
-        records = layout.panels
+        let displayed = displayedLayout()
+        records = displayed.panels
         // Web navigation callbacks can arrive after the settings toggle but before show.
         guard activeShared == store.sameLayoutOnAllDisplays else { return }
+        let shared = records.filter { sharedPanelIDs.contains($0.id) }
+        if !sharedPanelIDs.isEmpty { store.sharedPagePanels = shared }
+        let layout = DisplayLayout(panels: records.filter { !sharedPanelIDs.contains($0.id) }, referenceSize: displayed.referenceSize)
         // Displays without a UUID keep their arrangement in memory; content is still shared.
         if !activeShared && display.hasPrefix("ephemeral:") { ephemeralLayouts[ephemeralKey(display)] = layout }
         store.savePresentedLayout(layout, for: display, wasFitted: presentationWasFitted)
