@@ -100,8 +100,8 @@ final class SettingsDesignTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("Resources/Scrim/Info.plist"))
         let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any])
-        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.2.0")
-        XCTAssertEqual(plist["CFBundleVersion"] as? String, "12")
+        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.3.0")
+        XCTAssertEqual(plist["CFBundleVersion"] as? String, "13")
         XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "com.satoshi0817.Scrim")
         XCTAssertEqual(plist["CFBundleIconFile"] as? String, "AppIcon.icns")
         for key in ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"] {
