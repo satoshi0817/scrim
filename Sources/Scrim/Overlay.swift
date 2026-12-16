@@ -152,6 +152,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     private var triedAutomaticWebRecovery = false
     private var nextWebURL: URL?
     private var webNavigation: WKNavigation?
+    private var webHasCommitted = false
     private var lastMainFrameRequestIsSafe = false
     private var navigationIncludesUnsafeRequest = false
     private(set) var fileState: FilePanelState
@@ -163,7 +164,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     private var previewPlaceholder: NSTextField?
     let browser = BrowserWindows()
     private let websiteDataStore: WKWebsiteDataStore
-    private let spinner = NSProgressIndicator()
+    private let webLoading = WebPanelLoadingView()
     /// Edit mode: a centered menu label, and a blur over the content while hovered. A click anywhere on the
     /// panel opens the menu and a drag moves it; both are handled by this view's own mouse events.
     private let editHint = PanelEditHint()
@@ -222,7 +223,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         dormant.alignment = .center; dormant.font = .systemFont(ofSize: 14, weight: .medium)
         dormantBadge.addSubview(dormant); addSubview(dormantBadge)
         resumeHint.alignment = .center; resumeHint.textColor = .lightGray; addSubview(resumeHint)
-        spinner.style = .spinning; spinner.isDisplayedWhenStopped = false; addSubview(spinner)
+        addSubview(webLoading, positioned: .below, relativeTo: editBlur)
         if preview {
             let content = NSView(); content.wantsLayer = true
             content.layer?.backgroundColor = NSColor(white: 0.25, alpha: 1).cgColor
@@ -261,6 +262,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         widgetPanel?.setActive(window != nil && visibility.alpha > 0)
+        webLoading.setActive(window != nil && visibility.alpha > 0)
     }
     override func layout() {
         super.layout()
@@ -286,10 +288,11 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         dormantBadge.frame = NSRect(x: content.midX-50, y: content.midY+4, width: 100, height: 32)
         dormant.frame = NSRect(x: 10, y: 5, width: 80, height: 22)
         resumeHint.frame = NSRect(x: 0, y: content.midY-24, width: bounds.width, height: 20)
-        spinner.frame = NSRect(x: bounds.midX-12, y: content.midY-56, width: 24, height: 24)
+        webLoading.frame = content
     }
     func applyVisibility(_ plan: VisibilityPlan) {
         visibility = plan
+        webLoading.setActive(window != nil && plan.alpha > 0)
         updateEditChrome()
         browser.setVisible(plan.alpha > 0 && !plan.ignoresMouseEvents)
         widgetPanel?.setActive(plan.alpha > 0)
@@ -498,7 +501,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         webError?.isHidden = true
         lastMainFrameRequestIsSafe = false
         navigationIncludesUnsafeRequest = false
-        spinner.startAnimation(nil)
+        webHasCommitted = false
         let configuration = BrowserWindows.panelConfiguration(dataStore: websiteDataStore)
         let view = PanelWebView(frame: .zero, configuration: configuration)
         // A live WebView takes a fresh snapshot the next time it sleeps.
@@ -507,6 +510,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         web = view; view.navigationDelegate = self; view.uiDelegate = browser
         view.allowsBackForwardNavigationGestures = true
         addSubview(view, positioned: .below, relativeTo: image); needsLayout = true
+        webLoading.begin(in: view)
         if case .html(let file) = fileState.source {
             webNavigation = view.loadFileURL(file, allowingReadAccessTo: fileReadAccessRoot ?? file.deletingLastPathComponent())
         } else {
@@ -519,11 +523,11 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
         if fileError == nil { addSubview(errorView); fileError = errorView }
         errorView.apply(fileState); web?.navigationDelegate = nil; web?.stopLoading()
         web?.removeFromSuperview(); web = nil; webNavigation = nil; document?.removeFromSuperview(); document = nil
-        spinner.stopAnimation(nil); setDormantAppearance(false); errorView.isHidden = false; needsLayout = true
+        webLoading.end(); setDormantAppearance(false); errorView.isHidden = false; needsLayout = true
     }
     private func showWebError(_ failure: WebFailure) {
         web?.isHidden = true
-        spinner.stopAnimation(nil)
+        webLoading.end()
         setDormantAppearance(false)
         let errorView = webError ?? WebPanelErrorView(frame: bounds)
         if webError == nil {
@@ -587,7 +591,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     private func discardCurrentWebView() {
         guard let view = web else { return }
         epoch += 1; sleeping = false; web = nil; webNavigation = nil
-        spinner.stopAnimation(nil)
+        webLoading.end()
         view.uiDelegate = nil; view.navigationDelegate = nil; view.stopLoading()
         if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
         if webFailure?.processTerminated == true {
@@ -658,12 +662,27 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === web, webFailure == nil else { return }
         webNavigation = navigation
+        if webHasCommitted {
+            webLoading.end()
+        } else {
+            webLoading.begin(in: webView)
+        }
+    }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === web, webFailure == nil, navigation === webNavigation else { return }
+        markWebCommitted()
+    }
+    private func markWebCommitted() {
+        guard !webHasCommitted else { return }
+        webHasCommitted = true
+        webLoading.didCommit()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === web, webFailure == nil, navigation === webNavigation else { return }
+        markWebCommitted()
+        webLoading.didFinish()
         webNavigation = nil
         navigationIncludesUnsafeRequest = !lastMainFrameRequestIsSafe
-        spinner.stopAnimation(nil)
         if !url.isFileURL, let current = webView.url, ["http", "https"].contains(current.scheme ?? "") {
             let saved = WebPanelPolicy.savedURL(current, previous: url)
             if saved != url { url = saved; navigated?(saved) }
@@ -687,7 +706,7 @@ final class PanelView: NSView, WKNavigationDelegate, PDFViewDelegate {
             return
         }
         webNavigation = nil
-        spinner.stopAnimation(nil)
+        webLoading.end()
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         if url.isFileURL {
             showFileError()
