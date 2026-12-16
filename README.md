@@ -86,4 +86,6 @@ open build/Scrim.app
 
 スクリプトはApple Development証明書を自動選択します。別の署名証明書を指定する場合は `SIGNING_IDENTITY` を設定してください。常用するときはアプリを `/Applications` にコピーしてから権限を付与してください。パッケージのビルドは `swift build`、XCTestを含むXcode環境でのテストは `swift test` です。
 
+GitHub Release向けの署名・公証・ZIP作成は[配布ビルドの手順](docs/releasing.md)を参照してください。
+
 [設定と検証手順](docs/scrim.md) · [開発履歴](docs/HANDOFF.md)

@@ -86,4 +86,6 @@ open build/Scrim.app
 
 The script selects an Apple Development certificate automatically. To choose another certificate, set `SIGNING_IDENTITY`. For everyday use, copy the bundle to `/Applications` before granting permissions. Run `swift build` to compile the package, or `swift test` with an Xcode installation that includes XCTest.
 
+For Developer ID signing, notarization, and release ZIP packaging, see the [distribution build procedure](docs/releasing.md) (Japanese).
+
 [Settings and verification guide (Japanese)](docs/scrim.md) · [Development history (Japanese)](docs/HANDOFF.md)

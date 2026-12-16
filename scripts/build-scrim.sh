@@ -21,6 +21,9 @@ fi
 swift build -c release --product Scrim "${flags[@]}"
 bin_path="$(swift build -c release --show-bin-path "${flags[@]}")"
 app="build/Scrim.app"
+# Assemble each bundle from scratch so files from an earlier release cannot
+# survive a rebuild and invalidate the sealed resource list on another Mac.
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_path/Scrim" "$app/Contents/MacOS/Scrim"
 cp Resources/Scrim/Info.plist "$app/Contents/Info.plist"
@@ -29,6 +32,9 @@ cp Sources/ScrimAssets/Resources/MenuBarTemplate.pdf "$app/Contents/Resources/"
 cp Sources/ScrimAssets/Resources/MenuBarWarningTemplate.pdf "$app/Contents/Resources/"
 cp scripts/claude-usage-statusline.sh "$app/Contents/Resources/"
 cp -R "$bin_path/Scrim_ScrimAssets.bundle" "$app/Contents/Resources/"
+# Source assets may carry local quarantine or provenance attributes. They are
+# unrelated to the signed app and must not be distributed with it.
+xattr -cr "$app"
 codesign --force --sign "$identity" --options runtime --entitlements Resources/Scrim/Scrim.entitlements --timestamp "$app"
 codesign --verify --strict --verbose=2 "$app"
 echo "Built $app"
