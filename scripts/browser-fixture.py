@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
 from html import escape
 import socket
+from time import sleep
 
 class Handler(BaseHTTPRequestHandler):
     def html(self, content, cookie=None):
@@ -14,7 +15,10 @@ class Handler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_GET(self):
         if self.path == '/login':
@@ -49,6 +53,21 @@ addEventListener('message',e=>{if(e.origin===location.origin && e.data==='comple
         elif self.path == '/recovery':
             self.html('''<title>Recovery fixture</title><h1>Recovery fixture</h1>
 <form action="/recovery-post" method="post"><button id="submit">Submit fixture form</button></form>''')
+        elif self.path == '/loading-slow':
+            sleep(1.4)
+            self.html('<title>Slow fixture</title><h1>Ready</h1>')
+        elif self.path == '/loading-delayed':
+            self.html('''<title>Delayed fixture</title><script>
+setTimeout(() => { document.body.innerHTML = '<h1 id="ready">Ready</h1>' }, 1400)
+</script>''')
+        elif self.path == '/loading-painted':
+            self.html('''<title>Painted fixture</title><button id="ready">Ready</button>
+<img hidden src="/loading-resource">''')
+        elif self.path == '/loading-resource':
+            sleep(3.0)
+            self.send_error(404)
+        elif self.path == '/loading-white':
+            self.html('<title>White fixture</title><style>html,body{background:white}</style>')
         elif self.path == '/oauth/callback?code=synthetic':
             self.html('<title>Fixture callback</title><h1>Fixture callback</h1>')
         elif self.path == '/recovery-reopen':

@@ -147,6 +147,7 @@ func verifyInteractions(fixture: URL) throws {
     try MainActor.assumeIsolated { try verifyWebRelease(fixture: fixture) }
     try verifyWebProcessRecovery(fixture: fixture)
     try verifyWebLoadRetry(fixture: fixture)
+    try verifyWebLoadingPlaceholder(fixture: fixture)
     print("PASS: regular, target-blank, router and menu links; same-page anchor; mode lock, grid drag, edit-only add/close, OAuth popup, cookies, POST redirect, opener + storage callbacks, window.close, session restoration")
 }
 
@@ -167,6 +168,84 @@ private func loadedWebView(_ panel: PanelView, title: String) throws -> WKWebVie
 
 private func webError(in panel: PanelView) -> WebPanelErrorView? {
     panel.subviews.compactMap { $0 as? WebPanelErrorView }.first { !$0.isHidden }
+}
+
+private func webLoadingView(in panel: PanelView) throws -> WebPanelLoadingView {
+    try panel.subviews.compactMap { $0 as? WebPanelLoadingView }.first.unwrap("Missing loading placeholder")
+}
+
+private func verifyWebLoadingPlaceholder(fixture: URL) throws {
+    let (controller, panel, _) = try webRecoveryPanel(fixture: fixture, path: "/loading-slow")
+    defer { controller.show(.hidden, immediately: true) }
+    let placeholder = try webLoadingView(in: panel)
+    try check(placeholder.isHidden, "Loading UI must be delayed so fast navigations can skip it")
+    try waitFor("slow navigation shows loading UI") { !placeholder.isHidden && panel.web?.isLoading == true }
+    try check(placeholder.layer?.backgroundColor != nil, "An initial navigation must use the native placeholder background")
+    try check(placeholder.hitTest(NSPoint(x: 20, y: 20)) == nil, "Loading UI must pass pointer events through")
+    let first = try loadedWebView(panel, title: "Slow fixture")
+    try waitFor("paint dismisses loading UI") { placeholder.isHidden }
+
+    controller.show(.hidden, immediately: true)
+    controller.releaseWebPanels(force: true)
+    try check(panel.web == nil && placeholder.isHidden && !placeholder.isAnimating, "Hidden release must stop the loading UI")
+    controller.show(.pinned, immediately: true)
+    try waitFor("wake shows loading UI") { !placeholder.isHidden && panel.web?.isLoading == true }
+    let reopened = try loadedWebView(panel, title: "Slow fixture")
+    try check(reopened !== first, "Wake after release must use a fresh WebView")
+    try waitFor("wake paint dismisses loading UI") { placeholder.isHidden }
+
+    for (path, title) in [("/loading-delayed", "Delayed fixture"), ("/loading-white", "White fixture")] {
+        let (caseController, casePanel, _) = try webRecoveryPanel(fixture: fixture, path: path)
+        defer { caseController.show(.hidden, immediately: true) }
+        let loading = try webLoadingView(in: casePanel)
+        let web = try loadedWebView(casePanel, title: title)
+        try waitFor("loading UI after navigation finishes") { !loading.isHidden }
+        try check(!web.isLoading, "Document startup may outlast didFinish")
+        try check(loading.layer?.backgroundColor == nil, "A committed page must be visible underneath the loading pill")
+        let deadline = Date().addingTimeInterval(3)
+        try waitFor("bounded content wait") { loading.isHidden }
+        try check(Date() < deadline, "A blank document must be revealed within the readiness deadline")
+        if path == "/loading-delayed" {
+            let ready = try javascript("Boolean(document.getElementById('ready'))", in: web) as? Bool
+            try check(ready == true, "Delayed content must be visible when loading UI disappears")
+        }
+    }
+
+    let (paintedController, paintedPanel, _) = try webRecoveryPanel(fixture: fixture, path: "/loading-painted")
+    defer { paintedController.show(.hidden, immediately: true) }
+    let paintedLoading = try webLoadingView(in: paintedPanel)
+    try waitFor("painted fixture commits") { paintedPanel.web?.title == "Painted fixture" }
+    let paintedWeb = try paintedPanel.web.unwrap("Missing painted fixture")
+    // Leave enough time for the delay to elapse while the subresource remains outstanding.
+    RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+    try check(paintedWeb.isLoading && paintedLoading.isHidden, "Painted content must be exposed while a subresource is pending")
+
+    let (cancelController, cancelPanel, _) = try webRecoveryPanel(fixture: fixture, path: "/loading-slow")
+    defer { cancelController.show(.hidden, immediately: true) }
+    let cancelLoading = try webLoadingView(in: cancelPanel)
+    try waitFor("slow load before cancellation") { !cancelLoading.isHidden }
+    cancelPanel.web?.stopLoading()
+    try waitFor("cancellation dismisses loading UI") { cancelLoading.isHidden }
+    try check(webError(in: cancelPanel) == nil, "Cancellation must preserve existing non-error behavior")
+
+    let web = WKWebView()
+    var reduceMotion = true
+    let motionView = WebPanelLoadingView(reduceMotion: { reduceMotion })
+    motionView.setActive(true)
+    motionView.begin(in: web)
+    motionView.end()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+    try check(motionView.isHidden && !motionView.isAnimating, "Finishing before the reveal delay must not flash the loading UI")
+    motionView.begin(in: web)
+    try waitFor("static loading UI under Reduce Motion") { !motionView.isHidden }
+    try check(!motionView.isAnimating, "Reduce Motion must use a static loading indicator")
+    reduceMotion = false
+    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    try check(motionView.isAnimating, "Loading UI must animate when Reduce Motion is off")
+    motionView.setActive(false)
+    try check(motionView.isHidden && !motionView.isAnimating, "Loading animation must stop when the panel is hidden")
+    withExtendedLifetime(web) {}
+    print("PASS: delayed loading UI, paint after didFinish, pending subresources, bounded white page, eviction and wake, cancellation, Reduce Motion")
 }
 
 private func verifyWebProcessRecovery(fixture: URL) throws {
@@ -241,6 +320,8 @@ private func verifyWebLoadRetry(fixture: URL) throws {
     controller.show(.pinned, immediately: true)
     try waitFor("disconnected WebView shows retry") { webError(in: panel) != nil }
     let failure = try panel.web.unwrap("Missing disconnected view")
+    let loading = try webLoadingView(in: panel)
+    try check(loading.isHidden && !loading.isAnimating, "The error view must replace loading UI")
     let retry = try webError(in: panel).unwrap("Missing disconnected error").retryButton
     try check(failure !== initial && retry.isEnabled, "A real navigation failure after reopening must present an actionable error")
     var cookies: [HTTPCookie]?
