@@ -55,8 +55,9 @@ final class WebPanelLoadingView: NSView {
         super.layout()
         let size = message.intrinsicContentSize
         let width = 51 + size.width
-        pill.frame = NSRect(x: (bounds.width - width) / 2, y: 12, width: width, height: 28)
-        message.frame = NSRect(x: 40, y: (28 - size.height) / 2, width: size.width, height: size.height)
+        let height: CGFloat = 28
+        pill.frame = NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+        message.frame = NSRect(x: 40, y: (height - size.height) / 2, width: size.width, height: size.height)
         for (index, dot) in dots.enumerated() {
             dot.frame = CGRect(x: 12 + 8 * index, y: 12, width: 4, height: 4)
         }
