@@ -181,7 +181,20 @@ private func verifyWebLoadingPlaceholder(fixture: URL) throws {
     try check(placeholder.isHidden, "Loading UI must be delayed so fast navigations can skip it")
     try waitFor("slow navigation shows loading UI") { !placeholder.isHidden && panel.web?.isLoading == true }
     try check(placeholder.layer?.backgroundColor != nil, "An initial navigation must use the native placeholder background")
-    try check(placeholder.hitTest(NSPoint(x: 20, y: 20)) == nil, "Loading UI must pass pointer events through")
+    let originalFrame = panel.frame
+    let pill = try placeholder.subviews.first.unwrap("Missing loading indicator pill")
+    let sizes = [NSSize(width: 241, height: 181), NSSize(width: 800, height: 260), NSSize(width: 420, height: 700)]
+    for size in sizes {
+        panel.setFrameSize(size)
+        panel.layoutSubtreeIfNeeded()
+        let webFrame = try panel.web.unwrap("Missing loading WebView").frame
+        let pillCenter = placeholder.convert(NSPoint(x: pill.frame.midX, y: pill.frame.midY), to: panel)
+        try check(abs(pillCenter.x - webFrame.midX) < 0.001 && abs(pillCenter.y - webFrame.midY) < 0.001,
+                  "Loading indicator must be centered in the web content at \(size)")
+        try check(placeholder.hitTest(pillCenter) == nil, "Loading UI must pass pointer events through at the indicator")
+    }
+    panel.frame = originalFrame
+    panel.layoutSubtreeIfNeeded()
     let first = try loadedWebView(panel, title: "Slow fixture")
     try waitFor("paint dismisses loading UI") { placeholder.isHidden }
 
@@ -245,7 +258,7 @@ private func verifyWebLoadingPlaceholder(fixture: URL) throws {
     motionView.setActive(false)
     try check(motionView.isHidden && !motionView.isAnimating, "Loading animation must stop when the panel is hidden")
     withExtendedLifetime(web) {}
-    print("PASS: delayed loading UI, paint after didFinish, pending subresources, bounded white page, eviction and wake, cancellation, Reduce Motion")
+    print("PASS: centered and nonblocking loading UI, delayed reveal, paint after didFinish, pending subresources, bounded white page, eviction and wake, cancellation, Reduce Motion")
 }
 
 private func verifyWebProcessRecovery(fixture: URL) throws {
